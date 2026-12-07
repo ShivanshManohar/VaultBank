@@ -23,7 +23,8 @@ import {
   AdminCustomerRow,
 } from '../types';
 
-const API_BASE = '/api';
+const API_BASE =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL || '/api';
 const TOKEN_KEY = 'vaultbank_token';
 const USER_KEY = 'vaultbank_user';
 
@@ -124,8 +125,8 @@ async function apiFetch<T>(
 
     const contentType = res.headers.get('content-type') || '';
 
-    // If proxy returns HTML/502/503/504 because the .NET backend isn't running, drop into sandbox cleanly
-    if (!res.ok && (res.status >= 502 || !contentType.includes('application/json'))) {
+    // If static host/proxy returns HTML or 502/503/504 because no live .NET backend is attached, activate sandbox cleanly
+    if (!contentType.includes('application/json') || res.status >= 502) {
       setConnectionMode('sandbox');
       return getSimulatedFallback<T>(endpoint, options);
     }
