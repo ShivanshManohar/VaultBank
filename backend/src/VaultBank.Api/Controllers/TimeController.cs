@@ -11,7 +11,15 @@ public class TimeController : ControllerBase
     public ActionResult<ApiResponse<SystemTimeResponse>> GetSystemTime()
     {
         var utcNow = DateTime.UtcNow;
-        var istZone = TimeZoneInfo.FindSystemTimeZoneById("India Standard Time");
+
+        // Cross-platform timezone lookup: Linux/Docker uses IANA ("Asia/Kolkata"), Windows uses ("India Standard Time")
+        TimeZoneInfo istZone;
+        if (!TimeZoneInfo.TryFindSystemTimeZoneById("Asia/Kolkata", out istZone!) &&
+            !TimeZoneInfo.TryFindSystemTimeZoneById("India Standard Time", out istZone!))
+        {
+            istZone = TimeZoneInfo.CreateCustomTimeZone("IST", TimeSpan.FromMinutes(330), "India Standard Time", "IST");
+        }
+
         var istTime = TimeZoneInfo.ConvertTimeFromUtc(utcNow, istZone);
 
         var response = new SystemTimeResponse

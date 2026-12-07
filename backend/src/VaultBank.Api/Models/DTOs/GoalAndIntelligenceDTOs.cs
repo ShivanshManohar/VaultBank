@@ -129,12 +129,21 @@ public class AiChatRequest
     public List<ConversationTurn> History { get; set; } = new();
 }
 
+public record PolicyCitationChunk(
+    string DocumentId,
+    string Title,
+    string Section,
+    string Excerpt,
+    double RelevanceScore);
+
 public class AiChatResponse
 {
     public string Reply { get; set; } = string.Empty;
     public string? SuggestedNavigationRoute { get; set; }
     public string? SuggestedActionLabel { get; set; }
     public List<string> FollowUpSuggestions { get; set; } = new();
-    public string ModelUsed { get; set; } = "gemini-2.5-flash-lite";
+    public List<PolicyCitationChunk> Citations { get; set; } = new();
+    public string ModelUsed { get; set; } = "gemini-2.0-flash-lite";
+    public long LatencyMs { get; set; }
     public DateTime Timestamp { get; set; } = DateTime.UtcNow;
 }

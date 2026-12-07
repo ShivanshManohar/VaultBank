@@ -234,3 +234,28 @@ public class ProcessingLog
 
     public DateTime ExecutedAt { get; set; } = DateTime.UtcNow;
 }
+
+[Table("IdempotencyRecords")]
+public class IdempotencyRecord
+{
+    [Key]
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    [Required]
+    public Guid CustomerId { get; set; }
+
+    [Required]
+    [MaxLength(100)]
+    public string IdempotencyKey { get; set; } = string.Empty;
+
+    [Required]
+    [MaxLength(150)]
+    public string Endpoint { get; set; } = string.Empty;
+
+    public int StatusCode { get; set; } = 200;
+
+    [Required]
+    public string ResponseJson { get; set; } = string.Empty;
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}

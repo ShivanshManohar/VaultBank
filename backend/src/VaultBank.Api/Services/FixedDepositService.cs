@@ -2,10 +2,11 @@ using Microsoft.EntityFrameworkCore;
 using VaultBank.Api.Data;
 using VaultBank.Api.Models.DTOs;
 using VaultBank.Api.Models.Entities;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Services;
 
-public class FixedDepositService
+public class FixedDepositService : IFixedDepositService
 {
     private readonly VaultBankDbContext _context;
 
@@ -14,31 +15,41 @@ public class FixedDepositService
         _context = context;
     }
 
-    public async Task<List<FixedDepositResponse>> GetCustomerFDsAsync(Guid customerId)
+    public async Task<List<FixedDepositResponse>> GetCustomerFDsAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var fds = await _context.FixedDeposits
+            .AsNoTracking()
             .Include(f => f.SourceAccount)
             .Where(f => f.CustomerId == customerId)
             .OrderByDescending(f => f.CreatedAt)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return fds.Select(MapFDToDto).ToList();
     }
 
-    public async Task<FixedDepositResponse?> GetFDByIdAsync(Guid fdId, Guid customerId)
+    public async Task<FixedDepositResponse?> GetFDByIdAsync(
+        Guid fdId,
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var fd = await _context.FixedDeposits
+            .AsNoTracking()
             .Include(f => f.SourceAccount)
-            .FirstOrDefaultAsync(f => f.Id == fdId && f.CustomerId == customerId);
+            .FirstOrDefaultAsync(f => f.Id == fdId && f.CustomerId == customerId, cancellationToken);
 
         return fd == null ? null : MapFDToDto(fd);
     }
 
-    public async Task<FixedDepositResponse> CreateFixedDepositAsync(Guid customerId, CreateFDRequest request)
+    public async Task<FixedDepositResponse> CreateFixedDepositAsync(
+        Guid customerId,
+        CreateFDRequest request,
+        CancellationToken cancellationToken = default)
     {
-        // 1. Fetch policy for minimum FD principal
         var minPolicy = await _context.BankPolicies
-            .FirstOrDefaultAsync(p => p.PolicyKey == "MinFixedDepositPrincipal");
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.PolicyKey == "MinFixedDepositPrincipal", cancellationToken);
         decimal minPrincipal = minPolicy != null && decimal.TryParse(minPolicy.PolicyValue, out var val) ? val : 5000m;
 
         if (request.PrincipalAmount < minPrincipal)
@@ -51,11 +62,10 @@ public class FixedDepositService
             throw new InvalidOperationException("Investment tenure must be between 1 and 180 months.");
         }
 
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
-        // 2. Validate source savings account
         var sourceAccount = await _context.SavingsAccounts
-            .FirstOrDefaultAsync(a => a.Id == request.SourceAccountId && a.CustomerId == customerId);
+            .FirstOrDefaultAsync(a => a.Id == request.SourceAccountId && a.CustomerId == customerId, cancellationToken);
 
         if (sourceAccount == null)
         {
@@ -68,17 +78,16 @@ public class FixedDepositService
                 $"Insufficient available balance to fund Fixed Deposit. Available: ₹{sourceAccount.AvailableBalance:N2}, Required: ₹{request.PrincipalAmount:N2}.");
         }
 
-        // 3. Deduct principal from source savings account
         sourceAccount.Balance -= request.PrincipalAmount;
         sourceAccount.AvailableBalance -= request.PrincipalAmount;
         sourceAccount.UpdatedAt = DateTime.UtcNow;
+        sourceAccount.ConcurrencyStamp = Guid.NewGuid();
 
-        // 4. Calculate authoritative maturity amount and dates
         int frequency = request.CompoundingFrequency?.ToLower() switch
         {
             "monthly" => 12,
             "annually" => 1,
-            _ => 4 // default Quarterly
+            _ => 4
         };
 
         decimal expectedMaturity = InterestCalculationEngine.CalculateMaturityAmount(
@@ -107,7 +116,6 @@ public class FixedDepositService
 
         _context.FixedDeposits.Add(fd);
 
-        // 5. Log funding ledger transaction on source account
         var txn = new Transaction
         {
             AccountId = sourceAccount.Id,
@@ -122,17 +130,21 @@ public class FixedDepositService
         };
         _context.Transactions.Add(txn);
 
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         fd.SourceAccount = sourceAccount;
         return MapFDToDto(fd);
     }
 
-    public async Task<PrematureWithdrawalPreviewResponse> PreviewPrematureWithdrawalAsync(Guid fdId, Guid customerId)
+    public async Task<PrematureWithdrawalPreviewResponse> PreviewPrematureWithdrawalAsync(
+        Guid fdId,
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var fd = await _context.FixedDeposits
-            .FirstOrDefaultAsync(f => f.Id == fdId && f.CustomerId == customerId);
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.Id == fdId && f.CustomerId == customerId, cancellationToken);
 
         if (fd == null)
         {
@@ -144,9 +156,9 @@ public class FixedDepositService
             throw new InvalidOperationException($"Cannot liquidate FD with status '{fd.Status}'. Only Active deposits are eligible.");
         }
 
-        // Fetch current policy penalty rate
         var penaltyPolicy = await _context.BankPolicies
-            .FirstOrDefaultAsync(p => p.PolicyKey == "PrematureWithdrawalPenaltyRate");
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.PolicyKey == "PrematureWithdrawalPenaltyRate", cancellationToken);
         decimal penaltyRate = penaltyPolicy != null && decimal.TryParse(penaltyPolicy.PolicyValue, out var val) ? val : 1.00m;
 
         int frequency = fd.CompoundingFrequency == "Monthly" ? 12 : (fd.CompoundingFrequency == "Annually" ? 1 : 4);
@@ -174,13 +186,16 @@ public class FixedDepositService
         };
     }
 
-    public async Task<FixedDepositResponse> ExecutePrematureWithdrawalAsync(Guid fdId, Guid customerId)
+    public async Task<FixedDepositResponse> ExecutePrematureWithdrawalAsync(
+        Guid fdId,
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var fd = await _context.FixedDeposits
             .Include(f => f.SourceAccount)
-            .FirstOrDefaultAsync(f => f.Id == fdId && f.CustomerId == customerId);
+            .FirstOrDefaultAsync(f => f.Id == fdId && f.CustomerId == customerId, cancellationToken);
 
         if (fd == null)
         {
@@ -192,22 +207,21 @@ public class FixedDepositService
             throw new InvalidOperationException($"Deposit {fd.FDNumber} is currently '{fd.Status}' and cannot be liquidated.");
         }
 
-        var preview = await PreviewPrematureWithdrawalAsync(fdId, customerId);
+        var preview = await PreviewPrematureWithdrawalAsync(fdId, customerId, cancellationToken);
 
-        // Credit proceeds back to source savings account
-        var account = fd.SourceAccount ?? await _context.SavingsAccounts.FirstAsync(a => a.Id == fd.SourceAccountId);
+        var account = fd.SourceAccount ?? await _context.SavingsAccounts.FirstAsync(a => a.Id == fd.SourceAccountId, cancellationToken);
         account.Balance += preview.NetPayableProceeds;
         account.AvailableBalance += preview.NetPayableProceeds;
         account.UpdatedAt = DateTime.UtcNow;
+        account.ConcurrencyStamp = Guid.NewGuid();
 
-        // Update FD State
         fd.Status = "PrematurelyClosed";
         fd.ActualSettledAmount = preview.NetPayableProceeds;
         fd.PenaltyDeducted = preview.PenaltyDeduction;
         fd.PenaltyRateApplied = preview.PenaltyRate;
         fd.SettledAt = DateTime.UtcNow;
+        fd.ConcurrencyStamp = Guid.NewGuid();
 
-        // Log Settlement Transaction
         var settlementTxn = new Transaction
         {
             AccountId = account.Id,
@@ -222,8 +236,8 @@ public class FixedDepositService
         };
         _context.Transactions.Add(settlementTxn);
 
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return MapFDToDto(fd);
     }

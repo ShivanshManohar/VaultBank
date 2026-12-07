@@ -1,0 +1,55 @@
+replicaCount:
+  api: 2
+  web: 2
+
+image:
+  api:
+    repository: vaultbank/api
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  web:
+    repository: vaultbank/web
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+
+service:
+  apiPort: 8080
+  webPort: 8080
+
+config:
+  aspnetcoreEnvironment: Production
+  databaseProvider: SqlServer
+  geminiModel: gemini-2.0-flash-lite
+  jwtIssuer: VaultBank
+  jwtAudience: VaultBankClients
+
+# Reference a pre-created Kubernetes Secret containing:
+# ConnectionStrings__VaultBankDb, JWT__Key, Gemini__ApiKey
+existingSecretName: vaultbank-secrets
+
+ingress:
+  enabled: true
+  className: alb
+  host: vaultbank.example.com
+
+resources:
+  api:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  web:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 75

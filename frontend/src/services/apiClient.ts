@@ -3,6 +3,7 @@ import {
   SavingsAccount,
   Transaction,
   FixedDeposit,
+  PrematureWithdrawalPreview,
   GrowthSimulationResponse,
   ScenarioCompareResponse,
   FDLadderResponse,
@@ -13,26 +14,106 @@ import {
   FinancialAlert,
   WealthJournalSnapshot,
   MacroIndicators,
-  AiChatResponse
+  AiChatResponse,
+  PolicyCitationChunk,
+  SystemTimeResponse,
+  AdminOverview,
+  BankPolicy,
+  ProcessingLog,
+  AdminCustomerRow,
 } from '../types';
 
 const API_BASE = '/api';
+const TOKEN_KEY = 'vaultbank_token';
+const USER_KEY = 'vaultbank_user';
 
-// Retrieve token from localStorage
-function getToken(): string | null {
-  return localStorage.getItem('vaultbank_token');
+export type ConnectionMode = 'checking' | 'live' | 'sandbox';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
-// Universal fetch wrapper
-async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+let currentConnectionMode: ConnectionMode = 'checking';
+const modeListeners = new Set<(mode: ConnectionMode) => void>();
+
+function setConnectionMode(mode: ConnectionMode) {
+  if (currentConnectionMode !== mode) {
+    currentConnectionMode = mode;
+    modeListeners.forEach((cb) => cb(mode));
+  }
+}
+
+export function getConnectionMode(): ConnectionMode {
+  return currentConnectionMode;
+}
+
+export function subscribeConnectionMode(cb: (mode: ConnectionMode) => void): () => void {
+  modeListeners.add(cb);
+  return () => modeListeners.delete(cb);
+}
+
+export function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function getStoredUser(): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    if (raw) {
+      return JSON.parse(raw) as UserProfile;
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return null;
+}
+
+export function setStoredSession(profile: UserProfile): void {
+  if (profile.token) {
+    localStorage.setItem(TOKEN_KEY, profile.token);
+  }
+  localStorage.setItem(USER_KEY, JSON.stringify(profile));
+}
+
+export function clearStoredSession(): void {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+// Track callback when live API returns 401 so App can prompt login
+let onUnauthorizedCallback: (() => void) | null = null;
+export function registerUnauthorizedHandler(handler: () => void) {
+  onUnauthorizedCallback = handler;
+}
+
+async function apiFetch<T>(
+  endpoint: string,
+  options: RequestInit & { idempotencyKey?: string } = {}
+): Promise<T> {
   const token = getToken();
+  const method = (options.method || 'GET').toUpperCase();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> || {}),
+    ...((options.headers as Record<string, string>) || {}),
   };
 
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  if ((method === 'POST' || method === 'PUT') && options.idempotencyKey) {
+    headers['Idempotency-Key'] = options.idempotencyKey;
   }
 
   try {
@@ -41,23 +122,45 @@ async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise
       headers,
     });
 
+    const contentType = res.headers.get('content-type') || '';
+
+    // If proxy returns HTML/502/503/504 because the .NET backend isn't running, drop into sandbox cleanly
+    if (!res.ok && (res.status >= 502 || !contentType.includes('application/json'))) {
+      setConnectionMode('sandbox');
+      return getSimulatedFallback<T>(endpoint, options);
+    }
+
+    setConnectionMode('live');
+    const json = await res.json();
+
     if (res.ok) {
-      const json = await res.json();
       return json.data as T;
     }
-  } catch (err) {
-    console.warn(`Backend API unreachable at ${endpoint}. Activating interactive simulated mode.`);
-  }
 
-  // Fallback to high-fidelity local simulation engine
-  return getSimulatedFallback<T>(endpoint, options);
+    if (res.status === 401 && onUnauthorizedCallback && !endpoint.startsWith('/auth/')) {
+      onUnauthorizedCallback();
+    }
+
+    const errMessage =
+      json?.message ||
+      (Array.isArray(json?.errors) && json.errors.length > 0 ? json.errors[0] : null) ||
+      `Request failed (${res.status})`;
+    throw new ApiError(errMessage, res.status);
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    // Network unreachable -> activate deterministic client simulation sandbox
+    setConnectionMode('sandbox');
+    return getSimulatedFallback<T>(endpoint, options);
+  }
 }
 
-// --- Interactive High-Fidelity Local Simulation Fallback ---
-// In-memory mock database matching backend seed data for zero-downtime client evaluation
+// --- Interactive High-Fidelity Local Simulation Sandbox ---
+// Mirrors backend seed data when API server is offline (Day 15 graceful degradation)
 const mockState = {
-  user: {
-    token: 'mock-jwt-alex-morgan',
+  demoCustomer: {
+    token: 'sandbox-jwt-alex-morgan',
     username: 'alex.morgan',
     email: 'alex.morgan@vaultbank.com',
     fullName: 'Alex Morgan',
@@ -65,14 +168,23 @@ const mockState = {
     role: 'Customer' as const,
     customerId: 'cust-alex-morgan-001',
   },
+  demoAdmin: {
+    token: 'sandbox-jwt-marcus-admin',
+    username: 'marcus.admin',
+    email: 'marcus.admin@vaultbank.com',
+    fullName: 'Marcus Sterling',
+    customerNumber: 'ADMIN',
+    role: 'Admin' as const,
+    customerId: 'admin-marcus-001',
+  },
   accounts: [
     {
       id: 'acc-001',
       accountNumber: 'VB-SAV-88029144',
       accountType: 'Premium Tier Reserve',
-      balance: 185000.00,
-      availableBalance: 160000.00,
-      earmarkedAmount: 25000.00,
+      balance: 185000.0,
+      availableBalance: 160000.0,
+      earmarkedAmount: 25000.0,
       currency: 'INR',
       status: 'Active',
       createdAt: '2025-10-01T10:00:00Z',
@@ -81,22 +193,27 @@ const mockState = {
       id: 'acc-002',
       accountNumber: 'VB-SAV-88029199',
       accountType: 'High-Yield Liquid Flex',
-      balance: 75000.00,
-      availableBalance: 75000.00,
-      earmarkedAmount: 0.00,
+      balance: 75000.0,
+      availableBalance: 75000.0,
+      earmarkedAmount: 0.0,
       currency: 'INR',
       status: 'Active',
       createdAt: '2025-12-15T10:00:00Z',
     },
   ] as SavingsAccount[],
-  transactions: [
-    { id: 'txn-1', transactionReference: 'TXN-20260215-06', type: 'Withdrawal', amount: 25500, balanceAfter: 185000, category: 'Travel', description: 'First Class Regional Flight', transactionDate: '2026-03-01T14:30:00Z', status: 'Completed' },
-    { id: 'txn-2', transactionReference: 'TXN-20260201-05', type: 'Deposit', amount: 85000, balanceAfter: 210500, category: 'Salary', description: 'Direct Advisory Remuneration', transactionDate: '2026-02-18T09:15:00Z', status: 'Completed' },
-    { id: 'txn-3', transactionReference: 'TXN-20260128-04', type: 'Withdrawal', amount: 7200, balanceAfter: 125500, category: 'Utilities', description: 'High-Speed Fiber & Cloud Node', transactionDate: '2026-02-08T11:45:00Z', status: 'Completed' },
-    { id: 'txn-4', transactionReference: 'TXN-20260112-03', type: 'Withdrawal', amount: 4800, balanceAfter: 132700, category: 'Food', description: 'Bespoke Dining Experience', transactionDate: '2026-01-26T20:10:00Z', status: 'Completed' },
-    { id: 'txn-5', transactionReference: 'TXN-20260105-02', type: 'Withdrawal', amount: 12500, balanceAfter: 137500, category: 'Shopping', description: 'Harrods London Boutique', transactionDate: '2026-01-18T16:20:00Z', status: 'Completed' },
-    { id: 'txn-6', transactionReference: 'TXN-20260101-01', type: 'Deposit', amount: 150000, balanceAfter: 150000, category: 'Salary', description: 'Executive Remuneration', transactionDate: '2026-01-01T08:00:00Z', status: 'Completed' },
-  ] as Transaction[],
+  transactionsByAccount: {
+    'acc-001': [
+      { id: 'txn-1', transactionReference: 'TXN-20260215-06', type: 'Withdrawal', amount: 25500, balanceAfter: 185000, category: 'Travel', description: 'Regional Flight Booking', transactionDate: '2026-03-01T14:30:00Z', status: 'Completed' },
+      { id: 'txn-2', transactionReference: 'TXN-20260201-05', type: 'Deposit', amount: 85000, balanceAfter: 210500, category: 'Salary', description: 'Monthly Advisory Retainer', transactionDate: '2026-02-18T09:15:00Z', status: 'Completed' },
+      { id: 'txn-3', transactionReference: 'TXN-20260128-04', type: 'Withdrawal', amount: 7200, balanceAfter: 125500, category: 'Utilities', description: 'Fiber & Cloud Compute Services', transactionDate: '2026-02-08T11:45:00Z', status: 'Completed' },
+      { id: 'txn-4', transactionReference: 'TXN-20260112-03', type: 'Withdrawal', amount: 4800, balanceAfter: 132700, category: 'Food', description: 'Client Dinner & Hospitality', transactionDate: '2026-01-26T20:10:00Z', status: 'Completed' },
+      { id: 'txn-5', transactionReference: 'TXN-20260105-02', type: 'Withdrawal', amount: 12500, balanceAfter: 137500, category: 'Shopping', description: 'Office Hardware Upgrade', transactionDate: '2026-01-18T16:20:00Z', status: 'Completed' },
+      { id: 'txn-6', transactionReference: 'TXN-20260101-01', type: 'Deposit', amount: 150000, balanceAfter: 150000, category: 'Salary', description: 'Salary Credit', transactionDate: '2026-01-01T08:00:00Z', status: 'Completed' },
+    ],
+    'acc-002': [
+      { id: 'txn-201', transactionReference: 'TXN-20260110-11', type: 'Deposit', amount: 75000, balanceAfter: 75000, category: 'Transfers', description: 'Initial Reserve Allocation', transactionDate: '2026-01-10T10:00:00Z', status: 'Completed' },
+    ],
+  } as Record<string, Transaction[]>,
   fds: [
     {
       id: 'fd-001',
@@ -111,7 +228,7 @@ const mockState = {
       maturityDate: '2027-05-10T00:00:00Z',
       expectedMaturityAmount: 59374.22,
       expectedTotalInterest: 9374.22,
-      accruedInterest: 2310.50,
+      accruedInterest: 2310.5,
       actualSettledAmount: 0,
       penaltyDeducted: 0,
       status: 'Active',
@@ -123,14 +240,14 @@ const mockState = {
       sourceAccountId: 'acc-001',
       sourceAccountNumber: 'VB-SAV-88029144',
       principalAmount: 100000,
-      interestRate: 7.50,
+      interestRate: 7.5,
       compoundingFrequency: 'Quarterly',
       tenureMonths: 36,
       startDate: '2024-11-15T00:00:00Z',
       maturityDate: '2027-11-15T00:00:00Z',
       expectedMaturityAmount: 124971.64,
       expectedTotalInterest: 24971.64,
-      accruedInterest: 9840.10,
+      accruedInterest: 9840.1,
       actualSettledAmount: 0,
       penaltyDeducted: 0,
       status: 'Active',
@@ -171,7 +288,7 @@ const mockState = {
       openingSavings: 160000,
       closingSavings: 185000,
       totalFDPrincipal: 150000,
-      totalAccruedInterest: 12150.60,
+      totalAccruedInterest: 12150.6,
       totalDeposits: 85000,
       totalWithdrawals: 37500,
       monthlySavingsRate: 55.88,
@@ -183,16 +300,44 @@ const mockState = {
       openingSavings: 150000,
       closingSavings: 160000,
       totalFDPrincipal: 150000,
-      totalAccruedInterest: 10420.00,
+      totalAccruedInterest: 10420.0,
       totalDeposits: 150000,
       totalWithdrawals: 140000,
       monthlySavingsRate: 6.67,
       generatedAt: '2026-02-01T00:00:00Z',
     },
   ] as WealthJournalSnapshot[],
+  policies: [
+    {
+      id: 'pol-1',
+      policyKey: 'PrematureWithdrawalPenaltyRate',
+      policyValue: '1.00',
+      description: 'Percentage deducted from contractual interest rate upon premature liquidation.',
+      effectiveFrom: '2025-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'pol-2',
+      policyKey: 'MinFixedDepositPrincipal',
+      policyValue: '5000.00',
+      description: 'Minimum principal threshold to create a Fixed Deposit contract.',
+      effectiveFrom: '2025-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ] as BankPolicy[],
+  logs: [
+    {
+      id: 'log-1',
+      jobName: 'MaturitySettlement',
+      triggerType: 'AutomatedSchedule',
+      status: 'Success',
+      recordsProcessed: 0,
+      detailsJson: '{"maturedContractsSettled":0}',
+      executedAt: new Date(Date.now() - 3600000).toISOString(),
+    },
+  ] as ProcessingLog[],
 };
 
-// Client-side math calculator conforming strictly to backend formula: A = P(1 + r/n)^(nt)
 function calculateClientMaturity(principal: number, rate: number, frequency: number, months: number): number {
   const r = rate / 100;
   const n = frequency;
@@ -203,7 +348,6 @@ function calculateClientMaturity(principal: number, rate: number, frequency: num
 function generateClientGrowthCurve(principal: number, rate: number, frequency: number, months: number) {
   const points = [];
   const step = months <= 12 ? 1 : months <= 36 ? 3 : months <= 60 ? 6 : 12;
-
   points.push({ month: 0, year: 0, principal, cumulativeInterest: 0, totalValue: principal });
 
   for (let m = step; m < months; m += step) {
@@ -225,90 +369,154 @@ function generateClientGrowthCurve(principal: number, rate: number, frequency: n
     cumulativeInterest: Math.round((finalTotal - principal) * 100) / 100,
     totalValue: finalTotal,
   });
-
   return points;
+}
+
+function findAccountOrDefault(accountId?: string): SavingsAccount {
+  return mockState.accounts.find((a) => a.id === accountId) || mockState.accounts[0];
 }
 
 function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
   const method = (options.method || 'GET').toUpperCase();
   const body = options.body ? JSON.parse(options.body as string) : {};
 
+  // Time
+  if (endpoint === '/time') {
+    const now = new Date();
+    const res: SystemTimeResponse = {
+      utcTime: now.toISOString(),
+      localIstTime: now.toISOString(),
+      formattedDate: now.toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' }),
+      isoDate: now.toISOString().slice(0, 10),
+      unixEpochSeconds: Math.floor(now.getTime() / 1000),
+      financialYear: now.getMonth() >= 3 ? `FY${now.getFullYear()}-${now.getFullYear() + 1}` : `FY${now.getFullYear() - 1}-${now.getFullYear()}`,
+      activeQuarter: Math.floor(now.getMonth() / 3) + 1,
+      marketSession: 'Open (Simulated Clearing)',
+    };
+    return res as unknown as T;
+  }
+
   // Auth
-  if (endpoint.includes('/auth/login') || endpoint.includes('/auth/register')) {
-    return mockState.user as unknown as T;
+  if (endpoint.includes('/auth/login')) {
+    const id = (body.usernameOrEmail || '').toLowerCase();
+    if (id.includes('admin') || id.includes('marcus')) {
+      return mockState.demoAdmin as unknown as T;
+    }
+    return mockState.demoCustomer as unknown as T;
+  }
+  if (endpoint.includes('/auth/register')) {
+    const registered: UserProfile = {
+      token: `sandbox-jwt-${body.username || 'client'}`,
+      username: body.username || 'client.user',
+      email: body.email || 'client@vaultbank.com',
+      fullName: body.fullName || 'Vault Client',
+      customerNumber: `VB-CUST-${Math.floor(100000 + Math.random() * 899999)}`,
+      role: 'Customer',
+      customerId: 'cust-sandbox-registered',
+    };
+    return registered as unknown as T;
+  }
+  if (endpoint === '/auth/me') {
+    return (getStoredUser() || mockState.demoCustomer) as unknown as T;
   }
 
   // Accounts
   if (endpoint === '/accounts' && method === 'GET') {
-    return [...mockState.accounts] as unknown as T;
+    return mockState.accounts.map((a) => ({ ...a })) as unknown as T;
   }
-  if (endpoint.startsWith('/accounts/') && endpoint.endsWith('/transactions')) {
-    return [...mockState.transactions] as unknown as T;
+  if (endpoint.startsWith('/accounts/') && endpoint.includes('/transactions')) {
+    const parts = endpoint.split('/');
+    const accId = parts[2];
+    const queryIdx = endpoint.indexOf('category=');
+    const category = queryIdx > -1 ? decodeURIComponent(endpoint.slice(queryIdx + 9)) : null;
+    let list = [...(mockState.transactionsByAccount[accId] || [])];
+    if (category && category !== 'All') {
+      list = list.filter((t) => t.category === category);
+    }
+    return list as unknown as T;
   }
   if (endpoint.includes('/deposit') && method === 'POST') {
+    const accId = endpoint.split('/')[2];
+    const acc = findAccountOrDefault(accId);
     const amt = Number(body.amount) || 0;
-    mockState.accounts[0].balance += amt;
-    mockState.accounts[0].availableBalance += amt;
+    acc.balance += amt;
+    acc.availableBalance += amt;
     const newTxn: Transaction = {
       id: `txn-${Date.now()}`,
       transactionReference: `TXN-${Date.now().toString().slice(-8)}`,
       type: 'Deposit',
       amount: amt,
-      balanceAfter: mockState.accounts[0].balance,
+      balanceAfter: acc.balance,
       category: body.category || 'Salary',
       description: body.description || 'Simulated deposit',
       transactionDate: new Date().toISOString(),
       status: 'Completed',
     };
-    mockState.transactions.unshift(newTxn);
+    mockState.transactionsByAccount[acc.id] = [newTxn, ...(mockState.transactionsByAccount[acc.id] || [])];
     return newTxn as unknown as T;
   }
   if (endpoint.includes('/withdraw') && method === 'POST') {
+    const accId = endpoint.split('/')[2];
+    const acc = findAccountOrDefault(accId);
     const amt = Number(body.amount) || 0;
-    if (mockState.accounts[0].availableBalance < amt) {
-      throw new Error(`Insufficient available funds. Available: ₹${mockState.accounts[0].availableBalance}`);
+    if (acc.availableBalance < amt) {
+      throw new ApiError(
+        `Insufficient available funds. Available: ₹${acc.availableBalance.toLocaleString('en-IN')}. Note: Goal earmarks reserve available balance.`,
+        400
+      );
     }
-    mockState.accounts[0].balance -= amt;
-    mockState.accounts[0].availableBalance -= amt;
+    acc.balance -= amt;
+    acc.availableBalance -= amt;
     const newTxn: Transaction = {
       id: `txn-${Date.now()}`,
       transactionReference: `TXN-${Date.now().toString().slice(-8)}`,
       type: 'Withdrawal',
       amount: amt,
-      balanceAfter: mockState.accounts[0].balance,
+      balanceAfter: acc.balance,
       category: body.category || 'Shopping',
       description: body.description || 'Simulated withdrawal',
       transactionDate: new Date().toISOString(),
       status: 'Completed',
     };
-    mockState.transactions.unshift(newTxn);
+    mockState.transactionsByAccount[acc.id] = [newTxn, ...(mockState.transactionsByAccount[acc.id] || [])];
     return newTxn as unknown as T;
   }
 
   // Fixed Deposits
   if (endpoint === '/fds' && method === 'GET') {
-    return [...mockState.fds] as unknown as T;
+    return mockState.fds.map((f) => ({ ...f })) as unknown as T;
   }
   if (endpoint === '/fds' && method === 'POST') {
+    const acc = findAccountOrDefault(body.sourceAccountId);
     const amt = Number(body.principalAmount) || 0;
+    if (amt < 5000) {
+      throw new ApiError('Minimum principal required for a Fixed Deposit is ₹5,000.00.', 400);
+    }
+    if (acc.availableBalance < amt) {
+      throw new ApiError(
+        `Insufficient available balance in ${acc.accountNumber}. Available: ₹${acc.availableBalance.toLocaleString('en-IN')}.`,
+        400
+      );
+    }
     const rate = Number(body.interestRate) || 7.25;
     const tenure = Number(body.tenureMonths) || 24;
     const maturity = calculateClientMaturity(amt, rate, 4, tenure);
 
-    mockState.accounts[0].balance -= amt;
-    mockState.accounts[0].availableBalance -= amt;
+    acc.balance -= amt;
+    acc.availableBalance -= amt;
 
+    const fdNumber = `VB-FD-${Math.floor(100000 + Math.random() * 900000)}`;
     const newFd: FixedDeposit = {
       id: `fd-${Date.now()}`,
-      fdNumber: `VB-FD-${Math.floor(100000 + Math.random() * 900000)}`,
-      sourceAccountId: mockState.accounts[0].id,
-      sourceAccountNumber: mockState.accounts[0].accountNumber,
+      fdNumber,
+      sourceAccountId: acc.id,
+      sourceAccountNumber: acc.accountNumber,
       principalAmount: amt,
       interestRate: rate,
       compoundingFrequency: 'Quarterly',
       tenureMonths: tenure,
       startDate: new Date().toISOString(),
-      maturityDate: new Date(Date.now() + tenure * 30 * 24 * 3600 * 1000).toISOString(),
+      maturityDate: new Date(Date.now() + tenure * 30.4375 * 24 * 3600 * 1000).toISOString(),
       expectedMaturityAmount: maturity,
       expectedTotalInterest: Math.round((maturity - amt) * 100) / 100,
       accruedInterest: 0,
@@ -318,21 +526,62 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
       progressPercentage: 0,
     };
     mockState.fds.unshift(newFd);
+    mockState.transactionsByAccount[acc.id] = [
+      {
+        id: `txn-${Date.now()}`,
+        transactionReference: `TXN-${Date.now().toString().slice(-6)}-FD`,
+        type: 'FDFunding',
+        amount: amt,
+        balanceAfter: acc.balance,
+        category: 'Transfers',
+        description: `Capital allocation for Term Deposit ${fdNumber}`,
+        transactionDate: new Date().toISOString(),
+        status: 'Completed',
+      },
+      ...(mockState.transactionsByAccount[acc.id] || []),
+    ];
     return newFd as unknown as T;
+  }
+  if (endpoint.includes('/premature-preview') && method === 'GET') {
+    const fdId = endpoint.split('/')[2];
+    const targetFd = mockState.fds.find((f) => f.id === fdId);
+    if (!targetFd) throw new ApiError('Fixed deposit not found.', 404);
+
+    const penaltyPolicy = mockState.policies.find((p) => p.policyKey === 'PrematureWithdrawalPenaltyRate');
+    const penaltyRate = penaltyPolicy ? Number(penaltyPolicy.policyValue) || 1.0 : 1.0;
+    const elapsedDays = Math.max(30, (Date.now() - new Date(targetFd.startDate).getTime()) / (1000 * 3600 * 24));
+    const elapsedMonths = Math.max(1, Math.floor(elapsedDays / 30.4375));
+    const effectiveRate = Math.max(0, targetFd.interestRate - penaltyRate);
+    const grossInt = Math.round((calculateClientMaturity(targetFd.principalAmount, targetFd.interestRate, 4, elapsedMonths) - targetFd.principalAmount) * 100) / 100;
+    const netInt = Math.round((calculateClientMaturity(targetFd.principalAmount, effectiveRate, 4, elapsedMonths) - targetFd.principalAmount) * 100) / 100;
+    const penaltyAmt = Math.max(0, Math.round((grossInt - netInt) * 100) / 100);
+
+    const preview: PrematureWithdrawalPreview = {
+      fdId: targetFd.id,
+      fdNumber: targetFd.fdNumber,
+      principal: targetFd.principalAmount,
+      contractRate: targetFd.interestRate,
+      penaltyRate,
+      effectiveRate,
+      elapsedMonths,
+      standardGrossInterest: grossInt,
+      penaltyDeduction: penaltyAmt,
+      netPayableProceeds: Math.round((targetFd.principalAmount + netInt) * 100) / 100,
+    };
+    return preview as unknown as T;
   }
   if (endpoint.includes('/premature-withdraw') && method === 'POST') {
     const fdId = endpoint.split('/')[2];
-    const targetFd = mockState.fds.find(f => f.id === fdId);
-    if (targetFd) {
-      targetFd.status = 'PrematurelyClosed';
-      const penaltyAmt = Math.round(targetFd.principalAmount * 0.01 * 100) / 100;
-      const netPayable = targetFd.principalAmount + targetFd.accruedInterest - penaltyAmt;
-      targetFd.actualSettledAmount = netPayable;
-      targetFd.penaltyDeducted = penaltyAmt;
-      mockState.accounts[0].balance += netPayable;
-      mockState.accounts[0].availableBalance += netPayable;
-      return targetFd as unknown as T;
-    }
+    const targetFd = mockState.fds.find((f) => f.id === fdId);
+    if (!targetFd) throw new ApiError('Fixed deposit not found.', 404);
+    const preview = getSimulatedFallback<PrematureWithdrawalPreview>(`/fds/${fdId}/premature-preview`, { method: 'GET' });
+    targetFd.status = 'PrematurelyClosed';
+    targetFd.actualSettledAmount = preview.netPayableProceeds;
+    targetFd.penaltyDeducted = preview.penaltyDeduction;
+    const acc = findAccountOrDefault(targetFd.sourceAccountId);
+    acc.balance += preview.netPayableProceeds;
+    acc.availableBalance += preview.netPayableProceeds;
+    return targetFd as unknown as T;
   }
 
   // Simulations
@@ -372,10 +621,11 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
         trajectory: generateClientGrowthCurve(sc.principalAmount, sc.interestRate, sc.compoundingFrequency || 4, sc.tenureMonths),
       };
     });
+    const best = [...results].sort((a, b) => b.maturityAmount - a.maturityAmount)[0];
     return {
       results,
-      bestReturnScenario: results[1]?.name || results[0]?.name || 'Growth',
-      tradeoffSummary: 'Longer tenures maximize compound yield; shorter tenures maintain liquidity flexibility.',
+      bestReturnScenario: best?.name || 'Growth',
+      tradeoffSummary: `While '${best?.name}' reaches the highest nominal payout (₹${best?.maturityAmount.toLocaleString('en-IN')}), shorter tenures release capital sooner for reinvestment flexibility.`,
     } as unknown as T;
   }
 
@@ -383,11 +633,11 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
     const total = Number(body.totalCapital) || 100000;
     const tranchesCount = Number(body.numberOfTranches) || 4;
     const perTranche = Math.round((total / tranchesCount) * 100) / 100;
-    const baseRate = Number(body.baseInterestRate) || 6.50;
+    const baseRate = Number(body.baseInterestRate) || 6.5;
 
     const tranches = Array.from({ length: tranchesCount }, (_, i) => {
       const yr = i + 1;
-      const rate = baseRate + i * 0.30;
+      const rate = baseRate + i * 0.3;
       const mat = calculateClientMaturity(perTranche, rate, 4, yr * 12);
       return {
         trancheIndex: yr,
@@ -402,30 +652,34 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
     });
 
     const combMat = tranches.reduce((sum, tr) => sum + tr.maturityValue, 0);
-
     return {
       totalInvestedPrincipal: perTranche * tranchesCount,
       combinedProjectedMaturity: Math.round(combMat * 100) / 100,
       totalProjectedInterest: Math.round((combMat - total) * 100) / 100,
       tranches,
-      strategyExplanation: `Divided ₹${total.toLocaleString('en-IN')} across ${tranchesCount} staggered tranches. One tranche matures annually for continuous liquidity and re-investment yield.`,
+      strategyExplanation: `Partitioned ₹${total.toLocaleString('en-IN')} across ${tranchesCount} annual tranches. One deposit matures each year without premature penalty while long tranches compound at higher rates.`,
     } as unknown as T;
   }
 
   // Goals
   if (endpoint === '/goals' && method === 'GET') {
-    return [...mockState.goals] as unknown as T;
+    return mockState.goals.map((g) => ({ ...g })) as unknown as T;
   }
   if (endpoint === '/goals' && method === 'POST') {
+    const acc = findAccountOrDefault(body.accountId);
     const target = Number(body.targetAmount) || 50000;
     const initAlloc = Number(body.initialAllocation) || 0;
+    if (initAlloc > acc.availableBalance) {
+      throw new ApiError(`Insufficient available balance in ${acc.accountNumber}.`, 400);
+    }
     if (initAlloc > 0) {
-      mockState.accounts[0].availableBalance -= initAlloc;
+      acc.availableBalance -= initAlloc;
+      acc.earmarkedAmount += initAlloc;
     }
     const newGoal: SavingsGoal = {
       id: `goal-${Date.now()}`,
-      accountId: mockState.accounts[0].id,
-      accountNumber: mockState.accounts[0].accountNumber,
+      accountId: acc.id,
+      accountNumber: acc.accountNumber,
       title: body.title || 'Personal Savings Goal',
       category: body.category || 'General',
       targetAmount: target,
@@ -442,24 +696,47 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
   if (endpoint.includes('/allocate') && method === 'POST') {
     const goalId = endpoint.split('/')[2];
     const amt = Number(body.amount) || 0;
-    const goal = mockState.goals.find(g => g.id === goalId);
-    if (goal) {
-      mockState.accounts[0].availableBalance -= amt;
-      goal.allocatedAmount += amt;
-      goal.remainingAmount = Math.max(0, goal.targetAmount - goal.allocatedAmount);
-      goal.progressPercentage = Math.round((goal.allocatedAmount / goal.targetAmount) * 1000) / 10;
-      if (goal.allocatedAmount >= goal.targetAmount) goal.status = 'Achieved';
-      return goal as unknown as T;
+    const goal = mockState.goals.find((g) => g.id === goalId);
+    if (!goal) throw new ApiError('Savings goal not found.', 404);
+    const acc = findAccountOrDefault(goal.accountId);
+    if (acc.availableBalance < amt) {
+      throw new ApiError(`Insufficient available funds. Available: ₹${acc.availableBalance.toLocaleString('en-IN')}.`, 400);
     }
+    acc.availableBalance -= amt;
+    acc.earmarkedAmount += amt;
+    goal.allocatedAmount += amt;
+    goal.remainingAmount = Math.max(0, goal.targetAmount - goal.allocatedAmount);
+    goal.progressPercentage = Math.min(100, Math.round((goal.allocatedAmount / goal.targetAmount) * 1000) / 10);
+    if (goal.allocatedAmount >= goal.targetAmount) goal.status = 'Achieved';
+    return { ...goal } as unknown as T;
+  }
+  if (endpoint.includes('/release') && method === 'POST') {
+    const goalId = endpoint.split('/')[2];
+    const amountMatch = endpoint.match(/amount=([\d.]+)/);
+    const amt = amountMatch ? Number(amountMatch[1]) : 0;
+    const goal = mockState.goals.find((g) => g.id === goalId);
+    if (!goal) throw new ApiError('Savings goal not found.', 404);
+    if (amt <= 0 || amt > goal.allocatedAmount) {
+      throw new ApiError(`Release amount must be between ₹1 and ₹${goal.allocatedAmount.toLocaleString('en-IN')}.`, 400);
+    }
+    const acc = findAccountOrDefault(goal.accountId);
+    acc.availableBalance += amt;
+    acc.earmarkedAmount = Math.max(0, acc.earmarkedAmount - amt);
+    goal.allocatedAmount -= amt;
+    goal.remainingAmount = Math.max(0, goal.targetAmount - goal.allocatedAmount);
+    goal.progressPercentage = Math.min(100, Math.round((goal.allocatedAmount / goal.targetAmount) * 1000) / 10);
+    if (goal.allocatedAmount < goal.targetAmount) goal.status = 'InProgress';
+    return { ...goal } as unknown as T;
   }
 
   // Intelligence
   if (endpoint === '/intelligence/overview') {
     const totSav = mockState.accounts.reduce((s, a) => s + a.balance, 0);
     const totAvail = mockState.accounts.reduce((s, a) => s + a.availableBalance, 0);
-    const totFDPrinc = mockState.fds.filter(f => f.status === 'Active').reduce((s, f) => s + f.principalAmount, 0);
-    const totFDMat = mockState.fds.filter(f => f.status === 'Active').reduce((s, f) => s + f.expectedMaturityAmount, 0);
-    const totAccrued = mockState.fds.filter(f => f.status === 'Active').reduce((s, f) => s + f.accruedInterest, 0);
+    const activeFds = mockState.fds.filter((f) => f.status === 'Active');
+    const totFDPrinc = activeFds.reduce((s, f) => s + f.principalAmount, 0);
+    const totFDMat = activeFds.reduce((s, f) => s + f.expectedMaturityAmount, 0);
+    const totAccrued = activeFds.reduce((s, f) => s + f.accruedInterest, 0);
 
     const ov: FinancialOverview = {
       totalSavingsBalance: totSav,
@@ -470,10 +747,10 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
       totalAccruedInterest: totAccrued,
       netWorth: totSav + totFDPrinc,
       activeAccountsCount: mockState.accounts.length,
-      activeFDsCount: mockState.fds.filter(f => f.status === 'Active').length,
+      activeFDsCount: activeFds.length,
       activeGoalsCount: mockState.goals.length,
-      nextMaturityDate: mockState.fds[0]?.maturityDate || null,
-      nextMaturityPayout: mockState.fds[0]?.expectedMaturityAmount || null,
+      nextMaturityDate: activeFds[0]?.maturityDate || null,
+      nextMaturityPayout: activeFds[0]?.expectedMaturityAmount || null,
     };
     return ov as unknown as T;
   }
@@ -486,7 +763,7 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
       totalWithdrawals: 25500,
       netSavings: 59500,
       savingsRatePercentage: 70.0,
-      editorialNarrative: 'Exceptional liquidity discipline this month with a net savings rate of 70.0%. Wealth is compounding steadily across active reserves.',
+      editorialNarrative: 'Strong liquidity retention this month with a net savings rate of 70.0%. Capital reserves continue compounding on schedule.',
     };
     return pulse as unknown as T;
   }
@@ -511,7 +788,7 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
 
   if (endpoint === '/intelligence/macro-indicators') {
     const macro: MacroIndicators = {
-      repoRate: 6.50,
+      repoRate: 6.5,
       reverseRepoRate: 3.35,
       inflationRate: 4.85,
       source: 'Reserve Bank of India (Monetary Policy Committee)',
@@ -521,264 +798,146 @@ function getSimulatedFallback<T>(endpoint: string, options: RequestInit): T {
     return macro as unknown as T;
   }
 
-  // VAULT AI Chat — Comprehensive Multi-Intent Wealth Intelligence Engine
+  // Admin endpoints fallback
+  if (endpoint === '/admin/overview') {
+    const ov: AdminOverview = {
+      totalCustomers: 1,
+      totalSavingsAccounts: mockState.accounts.length,
+      totalSavingsLiabilities: mockState.accounts.reduce((s, a) => s + a.balance, 0),
+      totalActiveFDs: mockState.fds.filter((f) => f.status === 'Active').length,
+      totalFDPrincipal: mockState.fds.filter((f) => f.status === 'Active').reduce((s, f) => s + f.principalAmount, 0),
+      totalProjectedMaturity: mockState.fds.filter((f) => f.status === 'Active').reduce((s, f) => s + f.expectedMaturityAmount, 0),
+      bankReserveRatio: '14.8%',
+    };
+    return ov as unknown as T;
+  }
+  if (endpoint === '/admin/customers') {
+    const rows: AdminCustomerRow[] = [
+      {
+        id: mockState.demoCustomer.customerId,
+        customerNumber: mockState.demoCustomer.customerNumber,
+        fullName: mockState.demoCustomer.fullName,
+        email: mockState.demoCustomer.email,
+        phoneNumber: '+91 98765 43210',
+        kycStatus: 'Verified',
+        totalSavings: mockState.accounts.reduce((s, a) => s + a.balance, 0),
+        totalFDPrincipal: mockState.fds.filter((f) => f.status === 'Active').reduce((s, f) => s + f.principalAmount, 0),
+        accountCount: mockState.accounts.length,
+        activeFDCount: mockState.fds.filter((f) => f.status === 'Active').length,
+        createdAt: '2025-10-01T10:00:00Z',
+      },
+    ];
+    return rows as unknown as T;
+  }
+  if (endpoint === '/admin/policies' && method === 'GET') {
+    return [...mockState.policies] as unknown as T;
+  }
+  if (endpoint.startsWith('/admin/policies/') && method === 'PUT') {
+    const key = endpoint.split('/')[3];
+    const pol = mockState.policies.find((p) => p.policyKey === key);
+    if (pol) {
+      pol.policyValue = String(body.value);
+      pol.updatedAt = new Date().toISOString();
+      return { ...pol } as unknown as T;
+    }
+  }
+  if (endpoint === '/admin/processing/settle-maturities' && method === 'POST') {
+    mockState.logs.unshift({
+      id: `log-${Date.now()}`,
+      jobName: 'MaturitySettlement',
+      triggerType: 'ManualAdmin',
+      status: 'Success',
+      recordsProcessed: 0,
+      detailsJson: '{"maturedContractsSettled":0}',
+      executedAt: new Date().toISOString(),
+    });
+    return { settledContracts: 0 } as unknown as T;
+  }
+  if (endpoint === '/admin/logs') {
+    return [...mockState.logs] as unknown as T;
+  }
+
+  // VAULT AI Chat Sandbox (with RAG citations & conversation-history awareness)
   if (endpoint === '/ai/chat' && method === 'POST') {
     const prompt = (body.prompt || '').toLowerCase().trim();
+    const history: Array<{ role: string; content: string }> = body.history || [];
     const totSav = mockState.accounts.reduce((s, a) => s + a.balance, 0);
     const totAvail = mockState.accounts.reduce((s, a) => s + a.availableBalance, 0);
     const totEarmarked = totSav - totAvail;
-    const totFDPrinc = mockState.fds.filter(f => f.status === 'Active').reduce((s, f) => s + f.principalAmount, 0);
-    const totFDMat = mockState.fds.filter(f => f.status === 'Active').reduce((s, f) => s + f.expectedMaturityAmount, 0);
-    const totAccrued = mockState.fds.filter(f => f.status === 'Active').reduce((s, f) => s + f.accruedInterest, 0);
+    const activeFds = mockState.fds.filter((f) => f.status === 'Active');
+    const totFDPrinc = activeFds.reduce((s, f) => s + f.principalAmount, 0);
+    const totFDMat = activeFds.reduce((s, f) => s + f.expectedMaturityAmount, 0);
     const netWorth = totSav + totFDPrinc;
 
+    const citations: PolicyCitationChunk[] = [];
+    if (prompt.includes('penalty') || prompt.includes('premature') || prompt.includes('early') || prompt.includes('break')) {
+      citations.push({
+        documentId: 'VB-POL-02',
+        title: 'Premature Liquidation & Penalty Policy',
+        section: 'Section 3.2 · Penalty Deduction',
+        excerpt: 'AdjustedRate = max(0, ContractRate - PenaltyRate). Principal remains 100% protected.',
+        relevanceScore: 0.94,
+      });
+    } else if (prompt.includes('goal') || prompt.includes('earmark') || prompt.includes('available')) {
+      citations.push({
+        documentId: 'VB-POL-03',
+        title: 'Virtual Savings Goal Earmark Invariant',
+        section: 'Section 4.1 · Available vs Ledger Balance',
+        excerpt: 'Goal earmarks reduce AvailableBalance without debiting actual Balance or generating fake ledger transactions.',
+        relevanceScore: 0.96,
+      });
+    } else if (prompt.includes('compound') || prompt.includes('fd') || prompt.includes('mature')) {
+      citations.push({
+        documentId: 'VB-POL-01',
+        title: 'Term Deposit Product & Yield Schedule',
+        section: 'Section 2.1 · Compounding Formula',
+        excerpt: 'VaultBank Fixed Deposits compound quarterly (n=4) using A = P * (1 + r/n)^(nt).',
+        relevanceScore: 0.91,
+      });
+    }
+
     let reply = '';
-    let navRoute: string | undefined = undefined;
-    let navLabel: string | undefined = undefined;
+    let navRoute: string | undefined;
+    let navLabel: string | undefined;
     let followUps: string[] = [];
 
-    // Intent 1: Greetings & Assistant Identity
-    if (prompt.startsWith('hi') || prompt.startsWith('hello') || prompt.startsWith('hey') || prompt.includes('who are you')) {
-      reply = `Good day, Alex. I am **VAULT AI**, your personal wealth intelligence co-pilot.
+    const lastUserPrompt = history.filter((h) => h.role === 'user').slice(-1)[0]?.content.toLowerCase() || '';
+    const resolvedPrompt =
+      (prompt.includes('more detail') || prompt.includes('explain') || prompt.includes('why')) && lastUserPrompt && !prompt.includes('why is')
+        ? `${lastUserPrompt} ${prompt}`
+        : prompt;
 
-I am synchronized with your **₹${netWorth.toLocaleString('en-IN')}** private portfolio. Here is what I can assist you with:
-• **Portfolio Inquiries**: Check balances, available liquidity, and active fixed deposits.
-• **Maturity Milestones**: Track exact payout dates and sync them directly to Google Calendar.
-• **Growth & Laddering**: Compare multi-year compounding scenarios and ladder strategies.
-• **Domain Invariants**: Clarify virtual goal earmarking and penalty mechanics.
-
-What financial milestone would you like to review today?`;
-      followUps = [
-        'How much money do I have in total?',
-        'Which of my fixed deposits matures first?',
-        'How does quarterly compounding work?',
-      ];
-    }
-    // Intent 2: Total Balances / Net Worth / Distribution
-    else if (prompt.includes('how much') || prompt.includes('balance') || prompt.includes('net worth') || prompt.includes('distribution') || prompt.includes('where is my money')) {
-      reply = `Here is your consolidated wealth breakdown as of today:
-
-• **Total Wealth (Net Worth)**: **₹${netWorth.toLocaleString('en-IN', { minimumFractionDigits: 2 })}**
-  - **Liquid Savings Reserves**: ₹${totSav.toLocaleString('en-IN')} across 2 accounts
-    - *Available to Spend / Lock*: **₹${totAvail.toLocaleString('en-IN')}**
-    - *Virtually Earmarked in Goals*: **₹${totEarmarked.toLocaleString('en-IN')}**
-  - **Locked Term Deposits**: **₹${totFDPrinc.toLocaleString('en-IN')}** across ${mockState.fds.filter(f => f.status === 'Active').length} active contracts
-  - **Projected Maturity Payouts**: **₹${totFDMat.toLocaleString('en-IN')}** (+₹${(totFDMat - totFDPrinc).toLocaleString('en-IN')} total yield)
-
-Your available capital of **₹${totAvail.toLocaleString('en-IN')}** is ready for deployment into high-yield term deposits.`;
+    if (resolvedPrompt.includes('how much') || resolvedPrompt.includes('balance') || resolvedPrompt.includes('net worth') || resolvedPrompt.includes('total')) {
+      reply = `Your consolidated VaultBank Net Worth stands at **₹${netWorth.toLocaleString('en-IN', { minimumFractionDigits: 2 })}**:\n\n• **Liquid Savings Reserves**: ₹${totSav.toLocaleString('en-IN')} across ${mockState.accounts.length} accounts (**₹${totAvail.toLocaleString('en-IN')}** free available, **₹${totEarmarked.toLocaleString('en-IN')}** earmarked in goals)\n• **Active Fixed Deposits**: **₹${totFDPrinc.toLocaleString('en-IN')}** across ${activeFds.length} contracts\n• **Projected FD Payout**: **₹${totFDMat.toLocaleString('en-IN')}**`;
       navRoute = '/accounts';
       navLabel = 'View All Accounts';
-      followUps = [
-        'Why is my available balance lower than total balance?',
-        'Simulate locking ₹50,000 for 3 years',
-        'Show my recent transactions',
-      ];
-    }
-    // Intent 3: Fixed Deposit Maturities / Specific FD tracking
-    else if (prompt.includes('mature') || prompt.includes('maturity') || prompt.includes('when') || prompt.includes('next fd') || prompt.includes('first fd') || prompt.includes('payout')) {
-      const nextFd = mockState.fds.filter(f => f.status === 'Active')[0];
-      const secondFd = mockState.fds.filter(f => f.status === 'Active')[1];
-
-      reply = `Here is your upcoming Fixed Deposit maturity schedule:
-
-1. **${nextFd.fdNumber}** (Primary Term Deposit):
-   • **Principal**: ₹${nextFd.principalAmount.toLocaleString('en-IN')} @ **${nextFd.interestRate}% Quarterly**
-   • **Maturity Date**: **${new Date(nextFd.maturityDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}**
-   • **Projected Payout**: **₹${nextFd.expectedMaturityAmount.toLocaleString('en-IN')}** (+₹${nextFd.expectedTotalInterest.toLocaleString('en-IN')} gain)
-   • **Progress**: ${nextFd.progressPercentage}% completed
-
-2. **${secondFd.fdNumber}** (Long-Term Reserve):
-   • **Principal**: ₹${secondFd.principalAmount.toLocaleString('en-IN')} @ **${secondFd.interestRate}% Quarterly**
-   • **Maturity Date**: **${new Date(secondFd.maturityDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}**
-   • **Projected Payout**: **₹${secondFd.expectedMaturityAmount.toLocaleString('en-IN')}**
-
-Proceeds auto-credit to your reserve account on the maturity date. You can also sync these dates directly to your **Google Calendar** from the FD Portfolio!`;
+      followUps = ['Why is my available balance lower than total balance?', 'Which of my fixed deposits matures first?', 'Explain quarterly compounding'];
+    } else if (resolvedPrompt.includes('mature') || resolvedPrompt.includes('maturity') || resolvedPrompt.includes('first')) {
+      const nextFd = activeFds[0];
+      reply = nextFd
+        ? `Your earliest maturing deposit is **${nextFd.fdNumber}** (**₹${nextFd.principalAmount.toLocaleString('en-IN')}** @ **${nextFd.interestRate}% Quarterly**), maturing **${new Date(nextFd.maturityDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}** with a projected payout of **₹${nextFd.expectedMaturityAmount.toLocaleString('en-IN')}**.`
+        : 'You currently have no active Fixed Deposits approaching maturity.';
       navRoute = '/fds';
-      navLabel = 'Open Fixed Deposits Portfolio';
-      followUps = [
-        'How do I add these dates to Google Calendar?',
-        'What happens if I withdraw VB-FD-770142 prematurely?',
-        'Simulate a 5-year deposit',
-      ];
-    }
-    // Intent 4: Compounding Mechanics / Formula / Mathematics
-    else if (prompt.includes('compound') || prompt.includes('quarterly') || prompt.includes('formula') || prompt.includes('math') || prompt.includes('annual')) {
-      reply = `VaultBank uses the standard commercial banking **Quarterly Compounding Formula**:
-
-$$A = P \\left(1 + \\frac{r}{n}\\right)^{nt}$$
-
-Where:
-• **P** = Principal amount
-• **r** = Annual interest rate in decimal form (e.g. 0.0725 for 7.25%)
-• **n** = Compounding periods per year (**4** for quarterly)
-• **t** = Duration in years
-• **A** = Final maturity value
-
-### Why Quarterly Compounding Outperforms Annual:
-With quarterly compounding, interest is credited 4 times a year, meaning each quarter you earn interest **on previous interest**.
-
-*Example on ₹1,00,000 for 3 years @ 7.50%:*
-• **Annual Compounding (n=1)**: Payout = **₹1,24,229.69** (Yield: ₹24,229.69)
-• **Quarterly Compounding (n=4)**: Payout = **₹1,24,971.64** (Yield: ₹24,971.64)
-**Net Quarterly Advantage: +₹741.95 in pure compound gain.**`;
-      navRoute = '/simulator';
-      navLabel = 'Launch FD Growth Simulator';
-      followUps = [
-        'Compare 2-year vs 5-year yields',
-        'Explain the FD Ladder strategy',
-        'Which FD of mine matures first?',
-      ];
-    }
-    // Intent 5: Goals / Earmark Invariant / "Where did my money go?"
-    else if (prompt.includes('goal') || prompt.includes('earmark') || prompt.includes('virtual') || prompt.includes('emergency') || prompt.includes('available')) {
-      reply = `### VaultBank Virtual Earmark Accounting Invariant:
-
-You currently have **₹${totEarmarked.toLocaleString('en-IN')}** earmarked for savings goals (specifically the **Emergency Liquidity Shield**).
-
-**Crucial Banking Rule:**
-• **Your Actual Bank Balance remains ₹${totSav.toLocaleString('en-IN')}**. Earmarking does NOT debit or transfer your money.
-• **Your Available Balance is ₹${totAvail.toLocaleString('en-IN')}**. It is reduced by ₹${totEarmarked.toLocaleString('en-IN')} to prevent you from accidentally spending designated savings.
-• **Zero Artificial Ledger Entries**: No fake deposits or withdrawals are generated.
-• You can release your earmarked funds back to your Available Balance at any time with a single click.`;
+      navLabel = 'Open FD Portfolio';
+      followUps = ['What penalty applies if I break an FD early?', 'Can I sync this date to Google Calendar?', 'Simulate a 5-year deposit'];
+    } else if (resolvedPrompt.includes('goal') || resolvedPrompt.includes('earmark') || resolvedPrompt.includes('available')) {
+      reply = `You have **₹${totEarmarked.toLocaleString('en-IN')}** earmarked across **${mockState.goals.length}** savings goal(s). Under **VB-POL-03**, virtual earmarks reserve Available Balance (**₹${totAvail.toLocaleString('en-IN')}**) without mutating your Ledger Balance (**₹${totSav.toLocaleString('en-IN')}**). You can release earmarked funds back to liquidity anytime.`;
       navRoute = '/goals';
       navLabel = 'Manage Savings Goals';
-      followUps = [
-        'Allocate ₹10,000 to Emergency Fund',
-        'Show my accounts overview',
-        'Can I sync goal dates with Google Calendar?',
-      ];
-    }
-    // Intent 6: Ladder Strategy
-    else if (prompt.includes('ladder') || prompt.includes('laddering') || prompt.includes('tranche')) {
-      reply = `### The Fixed Deposit Ladder Strategy:
-
-An FD Ladder divides a lump-sum into multiple fixed deposits maturing at staggered intervals (e.g., 1, 2, 3, and 4 years).
-
-**Key Advantages:**
-1. **Continuous Liquidity**: Every 12 months, a tranche matures, giving you liquid cash without incurring premature penalties.
-2. **Reinvestment Upside**: If market interest rates rise, you can redeploy the matured tranche at higher prevailing rates.
-3. **Compound Wealth**: Capital locked in longer tranches continues compounding at premium yields (up to 7.75% p.a.).
-
-You can test different tranches and capital allocations in our **Ladder Builder** under Growth Simulators!`;
+      followUps = ['How much money do I have in total?', 'Open FD portfolio', 'Explain FD laddering'];
+    } else if (resolvedPrompt.includes('penalty') || resolvedPrompt.includes('premature') || resolvedPrompt.includes('break')) {
+      reply = `Under **VB-POL-02**, premature liquidation applies a **1.00% penalty** deduction from your contract rate for elapsed tenure. Your original principal remains 100% protected. Open the Fixed Deposits tab to run an exact preview before confirming.`;
+      navRoute = '/fds';
+      navLabel = 'Open FD Portfolio';
+      followUps = ['Which FD matures first?', 'Explain FD laddering strategy', 'Compare 2-year vs 5-year yields'];
+    } else if (resolvedPrompt.includes('ladder')) {
+      reply = `Fixed Deposit Laddering divides lump-sum capital into staggered 1–5 year tranches so one tranche matures every 12 months without early-exit penalties while longer tranches earn higher term rates.`;
       navRoute = '/simulator';
       navLabel = 'Open Ladder Builder';
-      followUps = [
-        'Simulate ₹1,00,000 across 4 tranches',
-        'What is the penalty for premature withdrawal?',
-        'How does quarterly compounding work?',
-      ];
-    }
-    // Intent 7: Premature Withdrawal & Penalties
-    else if (prompt.includes('penalty') || prompt.includes('premature') || prompt.includes('early') || prompt.includes('liquidate') || prompt.includes('break fd')) {
-      reply = `### Premature Withdrawal Policy & Calculation:
-
-Under Bank Policy, premature withdrawal is permitted subject to a **1.00% penalty deduction** from the contractual interest rate for the elapsed tenure.
-
-*Example on your VB-FD-770142 (₹50,000 @ 7.25%):*
-• **Elapsed Compounding**: 10 months
-• **Contractual Gross Interest**: ₹2,310.50
-• **Penalty Rate (1.00% deduction)**: 7.25% - 1.00% = **6.25% Effective Rate**
-• **Estimated Net Payout**: **₹51,960.00**
-• **Principal Protection**: Your original ₹50,000 principal is 100% protected.
-
-You can preview the exact breakdown on your FD card before confirming.`;
-      navRoute = '/fds';
-      navLabel = 'View FD Portfolio';
-      followUps = [
-        'Which of my fixed deposits matures first?',
-        'How much money do I have in total?',
-        'Explain the FD ladder strategy',
-      ];
-    }
-    // Intent 8: Google Calendar Integration
-    else if (prompt.includes('calendar') || prompt.includes('google') || prompt.includes('sync') || prompt.includes('remind')) {
-      reply = `### Google Calendar Synchronization:
-
-VaultBank features native **Google Calendar Integration**:
-
-• **FD Maturities**: Every active fixed deposit card features an **"Add Maturity to Google Calendar"** button that creates a calendar entry on your exact maturity date with the projected payout.
-• **Milestones & Goals**: Every milestone in the FD Growth Simulator and every target date in Savings Goals can be synced with 1 click.
-• **Zero Friction**: Requires no complicated login credentials — clicking the sync button opens Google Calendar pre-populated with title, dates, and amounts!`;
-      navRoute = '/fds';
-      navLabel = 'Sync FDs to Google Calendar';
-      followUps = [
-        'When does my first FD mature?',
-        'Open Growth Simulator',
-        'Show my savings goals',
-      ];
-    }
-    // Intent 9: RBI Policy / Inflation / Macroeconomic Context
-    else if (prompt.includes('rbi') || prompt.includes('repo') || prompt.includes('inflation') || prompt.includes('macro') || prompt.includes('rate')) {
-      reply = `### Macroeconomic Intelligence (Reserve Bank of India):
-
-• **RBI Policy Repo Rate**: **6.50%** (benchmark monetary lending floor)
-• **Reverse Repo Rate**: **3.35%**
-• **Headline CPI Inflation**: **4.85%** (comfortably within RBI's 4.0% ± 2.0% tolerance band)
-• **VaultBank Real Return Spread**: VaultBank's 5-Year Sovereign Deposit offers **7.75%**, generating a **+2.90% real return alpha** above inflation!
-
-This data is cached from authoritative Reserve Bank of India publications and refreshed daily.`;
-      navRoute = '/intelligence';
-      navLabel = 'Open Intelligence Hub';
-      followUps = [
-        'How does VaultBank interest compare with inflation?',
-        'Simulate a 5-year deposit at 7.75%',
-        'How much do I have in savings?',
-      ];
-    }
-    // Intent 10: Tax & TDS
-    else if (prompt.includes('tax') || prompt.includes('tds') || prompt.includes('deduction')) {
-      reply = `### Tax Deducted at Source (TDS) on Fixed Deposits:
-
-Under Section 194A of the Indian Income Tax Act:
-• **Threshold**: TDS is deducted at **10%** if total interest earned across all fixed deposits exceeds **₹40,000** in a financial year (₹50,000 for senior citizens).
-• **PAN Linked**: Ensure your PAN is on file; without PAN, TDS is deducted at 20%.
-• **Form 15G / 15H**: If your total income is below the taxable threshold, you can submit Form 15G (or 15H for senior citizens) to avoid TDS deduction.
-• Compounded returns shown in VaultBank simulators represent gross payouts prior to personal income tax assessment.`;
-      followUps = [
-        'How much interest have I earned so far?',
-        'Which of my fixed deposits matures first?',
-        'Show my monthly pulse',
-      ];
-    }
-    // Intent 11: Spending / Monthly Pulse
-    else if (prompt.includes('spending') || prompt.includes('pulse') || prompt.includes('expense') || prompt.includes('save') || prompt.includes('savings rate')) {
-      reply = `### Monthly Cashflow & Savings Pulse:
-
-• **Inflows (Deposits)**: **+₹85,000.00** (Advisory & Salary)
-• **Outflows (Withdrawals)**: **-₹25,500.00**
-• **Net Savings Rate**: **70.0%** (Outstanding liquidity retention)
-
-**Outflow Distribution:**
-1. **Travel**: ₹25,500 (51.0%)
-2. **Shopping**: ₹12,500 (25.0%)
-3. **Utilities**: ₹7,200 (14.4%)
-4. **Food & Dining**: ₹4,800 (9.6%)
-
-Your cashflow is strongly positive, allowing you to redeploy surplus liquidity into guaranteed term compounding.`;
-      navRoute = '/intelligence';
-      navLabel = 'View Intelligence Hub';
-      followUps = [
-        'How much is unallocated right now?',
-        'Open Fixed Deposits Portfolio',
-        'Simulate locking ₹50,000',
-      ];
-    }
-    // Default Intelligent Fallback
-    else {
-      reply = `I have analyzed your query regarding *"${body.prompt}"*.
-
-Based on your authenticated portfolio profile:
-• You hold **₹${totSav.toLocaleString('en-IN')}** in savings (with **₹${totAvail.toLocaleString('en-IN')}** unallocated and available).
-• You have **₹${totFDPrinc.toLocaleString('en-IN')}** actively compounding across **${mockState.fds.filter(f => f.status === 'Active').length} term deposits**, projected to pay out **₹${totFDMat.toLocaleString('en-IN')}**.
-• Your next payout is on **${new Date(mockState.fds[0].maturityDate).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}** for **₹${mockState.fds[0].expectedMaturityAmount.toLocaleString('en-IN')}**.
-
-Would you like to explore investment simulations, review specific accounts, or sync upcoming dates to Google Calendar?`;
-      followUps = [
-        'Which of my fixed deposits matures first?',
-        'How does quarterly compounding work?',
-        'How do I sync with Google Calendar?',
-        'Show my accounts overview',
-      ];
+      followUps = ['How does quarterly compounding work?', 'What is my net worth?', 'Open FD portfolio'];
+    } else {
+      reply = `Your portfolio currently holds **₹${netWorth.toLocaleString('en-IN')}** in total wealth (**₹${totAvail.toLocaleString('en-IN')}** liquid available, **₹${totFDPrinc.toLocaleString('en-IN')}** in active FDs). Ask me about maturities, premature penalties, virtual goal accounting, compounding formulas, or tax rules.`;
+      followUps = ['How much money do I have in total?', 'Which of my fixed deposits matures first?', 'What is the penalty for premature withdrawal?'];
     }
 
     const aiRes: AiChatResponse = {
@@ -786,7 +945,9 @@ Would you like to explore investment simulations, review specific accounts, or s
       suggestedNavigationRoute: navRoute,
       suggestedActionLabel: navLabel,
       followUpSuggestions: followUps,
-      modelUsed: 'vault-simulation-engine',
+      citations,
+      modelUsed: 'vault-rag-engine (sandbox)',
+      latencyMs: 14,
       timestamp: new Date().toISOString(),
     };
     return aiRes as unknown as T;
@@ -797,7 +958,16 @@ Would you like to explore investment simulations, review specific accounts, or s
 
 export const api = {
   get: <T>(endpoint: string) => apiFetch<T>(endpoint, { method: 'GET' }),
-  post: <T>(endpoint: string, body?: any) => apiFetch<T>(endpoint, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),
-  put: <T>(endpoint: string, body?: any) => apiFetch<T>(endpoint, { method: 'PUT', body: body ? JSON.stringify(body) : undefined }),
-  delete: <T>(endpoint: string) => apiFetch<T>(endpoint, { method: 'DELETE' }),
+  post: <T>(endpoint: string, body?: any, idempotencyKey?: string) =>
+    apiFetch<T>(endpoint, {
+      method: 'POST',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      idempotencyKey: idempotencyKey || generateIdempotencyKey(),
+    }),
+  put: <T>(endpoint: string, body?: any, idempotencyKey?: string) =>
+    apiFetch<T>(endpoint, {
+      method: 'PUT',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      idempotencyKey: idempotencyKey || generateIdempotencyKey(),
+    }),
 };

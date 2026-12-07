@@ -20,14 +20,20 @@ public class AdminController : ControllerBase
     }
 
     [HttpGet("overview")]
-    public async Task<ActionResult<ApiResponse<object>>> GetBankOverview()
+    public async Task<ActionResult<ApiResponse<object>>> GetBankOverview(CancellationToken cancellationToken)
     {
-        var totalCustomers = await _context.Customers.CountAsync();
-        var totalSavingsAccounts = await _context.SavingsAccounts.CountAsync();
-        var totalSavingsLiabilities = await _context.SavingsAccounts.SumAsync(a => a.Balance);
-        var totalActiveFDs = await _context.FixedDeposits.CountAsync(f => f.Status == "Active");
-        var totalFDPrincipal = await _context.FixedDeposits.Where(f => f.Status == "Active").SumAsync(f => f.PrincipalAmount);
-        var totalProjectedMaturity = await _context.FixedDeposits.Where(f => f.Status == "Active").SumAsync(f => f.ExpectedMaturityAmount);
+        var totalCustomers = await _context.Customers.AsNoTracking().CountAsync(cancellationToken);
+        var accounts = await _context.SavingsAccounts.AsNoTracking().ToListAsync(cancellationToken);
+        var activeFDs = await _context.FixedDeposits
+            .AsNoTracking()
+            .Where(f => f.Status == "Active")
+            .ToListAsync(cancellationToken);
+
+        var totalSavingsAccounts = accounts.Count;
+        var totalSavingsLiabilities = accounts.Sum(a => a.Balance);
+        var totalActiveFDs = activeFDs.Count;
+        var totalFDPrincipal = activeFDs.Sum(f => f.PrincipalAmount);
+        var totalProjectedMaturity = activeFDs.Sum(f => f.ExpectedMaturityAmount);
 
         var overview = new
         {
@@ -37,18 +43,22 @@ public class AdminController : ControllerBase
             totalActiveFDs,
             totalFDPrincipal,
             totalProjectedMaturity,
-            bankReserveRatio = "14.2%"
+            bankReserveRatio = "14.8%"
         };
 
         return Ok(ApiResponse<object>.Ok(overview));
     }
 
     [HttpGet("customers")]
-    public async Task<ActionResult<ApiResponse<object>>> GetAllCustomers()
+    public async Task<ActionResult<ApiResponse<object>>> GetAllCustomers(CancellationToken cancellationToken)
     {
-        var customers = await _context.Customers
+        var rawCustomers = await _context.Customers
+            .AsNoTracking()
             .Include(c => c.SavingsAccounts)
             .Include(c => c.FixedDeposits)
+            .ToListAsync(cancellationToken);
+
+        var customers = rawCustomers
             .Select(c => new
             {
                 c.Id,
@@ -63,30 +73,38 @@ public class AdminController : ControllerBase
                 ActiveFDCount = c.FixedDeposits.Count(f => f.Status == "Active"),
                 c.CreatedAt
             })
-            .ToListAsync();
+            .ToList();
 
         return Ok(ApiResponse<object>.Ok(customers));
     }
 
     [HttpGet("policies")]
-    public async Task<ActionResult<ApiResponse<List<BankPolicy>>>> GetPolicies()
+    public async Task<ActionResult<ApiResponse<List<BankPolicy>>>> GetPolicies(CancellationToken cancellationToken)
     {
-        var policies = await _context.BankPolicies.ToListAsync();
+        var policies = await _context.BankPolicies.AsNoTracking().ToListAsync(cancellationToken);
         return Ok(ApiResponse<List<BankPolicy>>.Ok(policies));
     }
 
     [HttpPut("policies/{key}")]
-    public async Task<ActionResult<ApiResponse<BankPolicy>>> UpdatePolicy(string key, [FromBody] UpdatePolicyRequest request)
+    public async Task<ActionResult<ApiResponse<BankPolicy>>> UpdatePolicy(
+        string key,
+        [FromBody] UpdatePolicyRequest request,
+        CancellationToken cancellationToken)
     {
-        var policy = await _context.BankPolicies.FirstOrDefaultAsync(p => p.PolicyKey == key);
+        var policy = await _context.BankPolicies.FirstOrDefaultAsync(p => p.PolicyKey == key, cancellationToken);
         if (policy == null)
         {
             return NotFound(ApiResponse<BankPolicy>.Fail("Policy not found."));
         }
 
+        if (!decimal.TryParse(request.Value, out var numericVal) || numericVal < 0 || numericVal > 50000000)
+        {
+            return BadRequest(ApiResponse<BankPolicy>.Fail("Invalid policy numeric value."));
+        }
+
         policy.PolicyValue = request.Value;
         policy.UpdatedAt = DateTime.UtcNow;
-        await _context.SaveChangesAsync();
+        await _context.SaveChangesAsync(cancellationToken);
 
         return Ok(ApiResponse<BankPolicy>.Ok(policy, "Bank policy updated successfully."));
     }
@@ -99,12 +117,13 @@ public class AdminController : ControllerBase
     }
 
     [HttpGet("logs")]
-    public async Task<ActionResult<ApiResponse<List<ProcessingLog>>>> GetProcessingLogs()
+    public async Task<ActionResult<ApiResponse<List<ProcessingLog>>>> GetProcessingLogs(CancellationToken cancellationToken)
     {
         var logs = await _context.ProcessingLogs
+            .AsNoTracking()
             .OrderByDescending(l => l.ExecutedAt)
             .Take(25)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return Ok(ApiResponse<List<ProcessingLog>>.Ok(logs));
     }

@@ -1,8 +1,9 @@
 using VaultBank.Api.Models.DTOs;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Services;
 
-public class SimulationService
+public class SimulationService : ISimulationService
 {
     public GrowthSimulationResponse SimulateGrowth(GrowthSimulationRequest request)
     {

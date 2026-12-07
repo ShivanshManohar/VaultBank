@@ -75,4 +75,19 @@
 ## ADR-008: Design System & Color Palette
 - **Status:** Accepted
 - **Context:** Modern private banking and luxury wealth management interfaces require a distinct, premium aesthetic departing from generic corporate blue themes.
-- **Decision:** Standardize on Obsidian Black (`#171717`) and Charcoal (`#292929`) background surfaces, Warm Ivory (`#E8DFCF`) text, and restrained Champagne Gold (`#C5A46D`) highlights, paired with high-precision financial chart visualizations.
+- **Decision:** Standardize on Obsidian Black (`#121316` / `#181A1F`) and Warm Ivory (`#EDE9E0`) in Dark Theme, paired with crisp Off-White (`#F6F7F9`), pure `#FFFFFF` cards, slate `#EEF0F4` inset panels, `#121418` charcoal ink, and WCAG-AA bronze-gold (`#8A6224`) in Light Theme via CSS custom properties + Tailwind RGB triplets.
+
+---
+
+## ADR-009: Request Idempotency & Optimistic Concurrency
+- **Status:** Accepted
+- **Context:** Network retries or rapid double-clicks on deposits, withdrawals, FD creation, or goal allocations risk duplicate ledger entries or race conditions.
+- **Decision:**
+  - Mutating endpoints accept an `Idempotency-Key` header backed by `IdempotencyRecords` (`CustomerId + IdempotencyKey + Endpoint` unique index).
+  - `SavingsAccount` and `FixedDeposit` carry `[ConcurrencyCheck] Guid ConcurrencyStamp` tokens mapped to HTTP `409 Conflict` in `GlobalExceptionMiddleware`.
+
+---
+
+## ADR-010: Grounded Policy RAG & Cross-Platform Deployment
+- **Status:** Accepted
+- **Decision:** Supplement portfolio context in `VaultAiService` with deterministic role-filtered `PolicyRagService` citations, add `/health/live` & `/health/ready` checks plus `X-Correlation-Id` tracing, and package non-root multi-stage Docker images, Helm templates, AWS Terraform blueprints, and GitHub Actions CI.

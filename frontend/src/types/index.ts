@@ -52,6 +52,19 @@ export interface FixedDeposit {
   progressPercentage: number;
 }
 
+export interface PrematureWithdrawalPreview {
+  fdId: string;
+  fdNumber: string;
+  principal: number;
+  contractRate: number;
+  penaltyRate: number;
+  effectiveRate: number;
+  elapsedMonths: number;
+  standardGrossInterest: number;
+  penaltyDeduction: number;
+  netPayableProceeds: number;
+}
+
 export interface GrowthTrajectoryPoint {
   month: number;
   year: number;
@@ -186,11 +199,75 @@ export interface MacroIndicators {
   isCached: boolean;
 }
 
+export interface PolicyCitationChunk {
+  documentId: string;
+  title: string;
+  section: string;
+  excerpt: string;
+  relevanceScore: number;
+}
+
 export interface AiChatResponse {
   reply: string;
   suggestedNavigationRoute?: string;
   suggestedActionLabel?: string;
   followUpSuggestions: string[];
+  citations?: PolicyCitationChunk[];
   modelUsed: string;
+  latencyMs?: number;
   timestamp: string;
+}
+
+export interface SystemTimeResponse {
+  utcTime: string;
+  localIstTime: string;
+  formattedDate: string;
+  isoDate: string;
+  unixEpochSeconds: number;
+  financialYear: string;
+  activeQuarter: number;
+  marketSession: string;
+}
+
+export interface AdminOverview {
+  totalCustomers: number;
+  totalSavingsAccounts: number;
+  totalSavingsLiabilities: number;
+  totalActiveFDs: number;
+  totalFDPrincipal: number;
+  totalProjectedMaturity: number;
+  bankReserveRatio: string;
+}
+
+export interface BankPolicy {
+  id: string;
+  policyKey: string;
+  policyValue: string;
+  description: string;
+  effectiveFrom: string;
+  updatedAt: string;
+}
+
+export interface ProcessingLog {
+  id: string;
+  jobName: string;
+  triggerType: string;
+  status: string;
+  recordsProcessed: number;
+  detailsJson: string;
+  executedAt: string;
+}
+
+export interface AdminCustomerRow {
+  id: string;
+  customerNumber: string;
+  fullName: string;
+  email: string;
+  phoneNumber: string;
+  kycStatus: string;
+  totalSavings: number;
+  totalFDPrincipal: number;
+  accountCount: number;
+  activeFDCount: number;
+  createdAt: string;
 }

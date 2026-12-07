@@ -1,0 +1,6 @@
+apiVersion: v2
+name: vaultbank
+description: Helm chart for VaultBank (.NET 8 API + React Frontend)
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

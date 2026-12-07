@@ -1,0 +1,62 @@
+name: VaultBank CI/CD
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  backend-build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore backend/VaultBank.sln
+
+      - name: Build solution (Release)
+        run: dotnet build backend/VaultBank.sln -c Release --no-restore
+
+      - name: Run xUnit tests
+        run: dotnet test backend/VaultBank.sln -c Release --no-build --verbosity normal
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: TypeScript & Vite production build
+        working-directory: frontend
+        run: npm run build
+
+  container-verification:
+    needs: [ backend-build-and-test, frontend-build ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Backend Docker image
+        run: docker build -t vaultbank-api:ci ./backend
+
+      - name: Build Frontend Docker image
+        run: docker build -t vaultbank-web:ci ./frontend

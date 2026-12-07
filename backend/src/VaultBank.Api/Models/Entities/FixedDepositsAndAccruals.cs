@@ -65,6 +65,9 @@ public class FixedDeposit
     [MaxLength(30)]
     public string Status { get; set; } = "Active"; // Active, Matured, Settled, PrematurelyClosed
 
+    [ConcurrencyCheck]
+    public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public DateTime? SettledAt { get; set; }

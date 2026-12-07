@@ -23,6 +23,7 @@ public class VaultBankDbContext : DbContext
     public DbSet<FinancialAlert> FinancialAlerts => Set<FinancialAlert>();
     public DbSet<ExternalDataCache> ExternalDataCache => Set<ExternalDataCache>();
     public DbSet<ProcessingLog> ProcessingLogs => Set<ProcessingLog>();
+    public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -174,6 +175,12 @@ public class VaultBankDbContext : DbContext
         modelBuilder.Entity<ExternalDataCache>(entity =>
         {
             entity.HasIndex(ed => ed.Key).IsUnique();
+        });
+
+        // --- Idempotency Keys ---
+        modelBuilder.Entity<IdempotencyRecord>(entity =>
+        {
+            entity.HasIndex(r => new { r.CustomerId, r.IdempotencyKey, r.Endpoint }).IsUnique();
         });
     }
 }

@@ -71,11 +71,13 @@ public class InterestAccrualBackgroundService : BackgroundService
             account.Balance += fd.ExpectedMaturityAmount;
             account.AvailableBalance += fd.ExpectedMaturityAmount;
             account.UpdatedAt = now;
+            account.ConcurrencyStamp = Guid.NewGuid();
 
             // Transition state to prevent duplicate processing
             fd.Status = "Matured";
             fd.ActualSettledAmount = fd.ExpectedMaturityAmount;
             fd.SettledAt = now;
+            fd.ConcurrencyStamp = Guid.NewGuid();
 
             // Log settlement transaction in customer ledger
             var settlementTxn = new Transaction

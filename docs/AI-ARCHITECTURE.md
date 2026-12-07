@@ -66,4 +66,13 @@ Only the following read-only tools are exposed to Gemini:
 2. **PII Masking**: Bank account numbers are masked to the last 4 digits (e.g., `•••• 4821`). Customer passwords, salt hashes, and internal GUIDs are excluded from tool responses.
 3. **No Financial Mutations**: Prompts requesting financial transactions (e.g., *"Deposit ₹10,000"*, *"Break my FD"*) are intercepted by the system instructions:
    > *"You are an informational and navigational wealth assistant. You cannot execute deposits, withdrawals, or open/close fixed deposits. Guide the user to the appropriate page to confirm the action themselves."*
-4. **Resilience & Fallback**: If Gemini times out, returns HTTP 429 (rate limit), or the API key is not configured, `VaultAiService` returns a deterministic graceful fallback message without throwing an unhandled exception or degrading banking core availability.
+4. **Resilience & Fallback**: If Gemini times out, returns HTTP 429 (rate limit), or the API key is not configured, `VaultAiService` falls back cleanly without throwing unhandled exceptions or degrading banking core availability.
+
+---
+
+## 5. Implemented Policy RAG & Multi-Turn Architecture (Final Capstone)
+
+- **Role-Filtered RAG (`PolicyRagService`)**: Policy chunks (`VB-POL-01` through `VB-POL-06`, plus admin-restricted `VB-ADM-01`) are filtered by the caller's authenticated role **before** scoring and retrieval so customers never retrieve internal treasury rules.
+- **Multi-Turn Memory**: `AiChatRequest.History` sends up to 10 alternating `user`/`model` turns to Gemini (`gemini-2.0-flash-lite` default via `GeminiOptions`) with transient HTTP retry (`429`/`5xx`).
+- **Prompt Guardrails & XSS Protection**: Incoming prompts are screened for override attempts (`vault-guardrail`), and `VaultAiDrawer.tsx` renders inline markdown purely via React elements (zero `dangerouslySetInnerHTML`).
+- **Grounded Citations & Observability**: `AiChatResponse` returns `Citations` (`PolicyCitationChunk[]`) and `LatencyMs`, while backend logs capture only latency, model, and citation counts without logging raw PII or tokens.

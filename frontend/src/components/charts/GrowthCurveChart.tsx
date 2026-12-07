@@ -179,7 +179,7 @@ export const GrowthCurveChart: React.FC<GrowthCurveChartProps> = ({
                   cx={cx}
                   cy={cy}
                   r={isHovered ? 7 : 4.5}
-                  fill={isHovered ? '#FFFFFF' : '#C5A46D'}
+                  fill={isHovered ? 'var(--color-ivory)' : '#C6A46C'}
                   stroke="var(--card-solid, #171717)"
                   strokeWidth="2.5"
                   className="transition-all duration-150 cursor-pointer"
@@ -217,7 +217,7 @@ export const GrowthCurveChart: React.FC<GrowthCurveChartProps> = ({
       </div>
 
       {/* Timeline Footnote */}
-      <div className="flex justify-between items-center text-xs text-stone-muted pt-2 border-t border-gold-subtle/30 px-2">
+      <div className="flex flex-wrap justify-between items-center gap-2 text-xs text-stone-muted pt-2 border-t border-gold-subtle px-2">
         <span className="flex items-center gap-1">
           <span className="w-2.5 h-0.5 bg-stone-muted inline-block" /> Principal Baseline (₹{pointsWithDates[0].principal.toLocaleString('en-IN')})
         </span>

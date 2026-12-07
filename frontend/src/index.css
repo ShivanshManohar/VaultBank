@@ -3,73 +3,75 @@
 @tailwind utilities;
 
 :root {
-  /* RGB triplets for Tailwind dynamic opacity & gradients */
-  --color-obsidian-rgb: 23 23 23;
-  --color-charcoal-rgb: 36 36 36;
-  --color-surface-rgb: 45 45 45;
-  --color-ivory-rgb: 232 223 207;
-  --color-champagne-rgb: 197 164 109;
-  --color-stone-rgb: 160 156 148;
-  --color-success-rgb: 71 122 96;
-  --color-burgundy-rgb: 135 63 75;
+  /* Dark Architectural Palette (Obsidian & Brushed Gold) */
+  --color-obsidian-rgb: 18 19 22;
+  --color-charcoal-rgb: 31 33 38;
+  --color-surface-rgb: 42 45 52;
+  --color-ivory-rgb: 237 233 224;
+  --color-champagne-rgb: 198 164 108;
+  --color-stone-rgb: 162 160 154;
+  --color-success-rgb: 74 158 115;
+  --color-burgundy-rgb: 204 88 106;
 
-  --color-obsidian: #171717;
-  --color-charcoal: #242424;
-  --color-surface-elevated: #2d2d2d;
-  --color-ivory: #E8DFCF;
-  --color-ivory-light: #F7F3EB;
-  --color-champagne: #C5A46D;
-  --color-champagne-light: #DFC396;
-  --color-champagne-dark: #997D4E;
-  --color-stone: #A09C94;
-  --color-stone-light: #C0BCB4;
-  --color-success: #477A60;
-  --color-burgundy: #873F4B;
-  --color-white: #FFFFFF;
-  --border-gold: rgba(197, 164, 109, 0.22);
-  --border-gold-hover: rgba(197, 164, 109, 0.5);
-  --card-bg: rgba(36, 36, 36, 0.85);
-  --card-solid: #242424;
-  --card-subtle: #2A2A2A;
-  --input-bg: #1A1A1A;
-  --progress-track: rgba(255, 255, 255, 0.1);
-  --modal-backdrop: rgba(12, 12, 12, 0.75);
-  --sub-bar-bg: #111111;
+  --color-obsidian: #121316;
+  --color-charcoal: #1F2126;
+  --color-surface-elevated: #2A2D34;
+  --color-ivory: #EDE9E0;
+  --color-champagne: #C6A46C;
+  --color-stone: #A2A09A;
+  --color-success: #4A9E73;
+  --color-burgundy: #CC586A;
+
+  --border-gold: rgba(198, 164, 108, 0.24);
+  --border-gold-hover: rgba(198, 164, 108, 0.56);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --card-bg: #181A1F;
+  --card-solid: #181A1F;
+  --card-subtle: #1F2126;
+  --input-bg: #121316;
+  --progress-track: rgba(255, 255, 255, 0.12);
+  --modal-backdrop: rgba(10, 11, 14, 0.78);
+  --sub-bar-bg: #0D0E11;
+  --btn-outline-text: #E2C592;
+  --btn-outline-bg: rgba(31, 33, 38, 0.65);
+  --pill-active-bg: #C6A46C;
+  --pill-active-text: #121418;
 }
 
 [data-theme="light"] {
-  /* RGB triplets for Tailwind in Light Mode (Warm Alabaster & Cream) */
-  --color-obsidian-rgb: 250 247 242;       /* Alabaster Warm White Canvas */
-  --color-charcoal-rgb: 255 255 255;       /* Warm Inset Card Surface (#F3EEE4, distinct from pure white) */
-  --color-surface-rgb: 240 240 240;        /* Soft elevated box */
-  --color-ivory-rgb: 23 23 23;             /* Deep readable obsidian text */
-  --color-champagne-rgb: 158 122 61;       /* Deep rich bronze gold with high contrast */
-  --color-stone-rgb: 102 96 86;            /* Crisp dark stone grey (4.5:1+ contrast) */
-  --color-success-rgb: 38 108 68;          /* Deep emerald green */
-  --color-burgundy-rgb: 155 40 58;         /* Deep crimson burgundy */
+  /* Light Architectural Palette (Crisp Banking White & Deep Bronze Ink) */
+  --color-obsidian-rgb: 246 247 249;     /* Crisp neutral canvas */
+  --color-charcoal-rgb: 238 240 244;     /* Clean slate inset surface (distinct from #FFFFFF cards) */
+  --color-surface-rgb: 226 229 235;      /* Elevated control track */
+  --color-ivory-rgb: 18 20 24;           /* Deep charcoal-black primary text */
+  --color-champagne-rgb: 138 98 34;      /* High-contrast brushed bronze-gold (5.2:1 on white) */
+  --color-stone-rgb: 84 90 100;          /* Crisp slate secondary text (6.7:1 on white) */
+  --color-success-rgb: 22 120 72;        /* Accessible banking emerald (5.4:1 on white) */
+  --color-burgundy-rgb: 168 34 54;       /* Accessible deep crimson (6.5:1 on white) */
 
-  --color-obsidian: #FAF7F2;
-  --color-charcoal: #FFFFFF;
-  --color-surface-elevated: #F0F0F0;
-  --color-ivory: #171717;
-  --color-ivory-light: #1A1A1A;
-  --color-champagne: #9E7A3D;
-  --color-champagne-light: #B89354;
-  --color-champagne-dark: #7A5B26;
-  --color-stone: #666056;
-  --color-stone-light: #4A453C;
-  --color-success: #266C44;
-  --color-burgundy: #9B283A;
-  --color-white: #171717;
-  --border-gold: rgba(158, 122, 61, 0.28);
-  --border-gold-hover: rgba(158, 122, 61, 0.65);
+  --color-obsidian: #F6F7F9;
+  --color-charcoal: #EEF0F4;
+  --color-surface-elevated: #E2E5EB;
+  --color-ivory: #121418;
+  --color-champagne: #8A6224;
+  --color-stone: #545A64;
+  --color-success: #167848;
+  --color-burgundy: #A82236;
+
+  --border-gold: rgba(138, 98, 34, 0.24);
+  --border-gold-hover: rgba(138, 98, 34, 0.58);
+  --border-hairline: rgba(18, 20, 24, 0.10);
   --card-bg: #FFFFFF;
   --card-solid: #FFFFFF;
-  --card-subtle: #F5F5F5;
+  --card-subtle: #EFF1F5;
   --input-bg: #FFFFFF;
-  --progress-track: rgba(102, 96, 86, 0.18);
-  --modal-backdrop: rgba(23, 23, 23, 0.55);
-  --sub-bar-bg: #F5F5F5;
+  --progress-track: rgba(18, 20, 24, 0.10);
+  --modal-backdrop: rgba(18, 20, 24, 0.50);
+  --sub-bar-bg: #FFFFFF;
+  --btn-outline-text: #734E18;
+  --btn-outline-bg: #FFFFFF;
+  --pill-active-bg: #121418;
+  --pill-active-text: #FFFFFF;
 }
 
 * {
@@ -84,15 +86,17 @@ body {
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
-  transition: background-color 0.25s ease, color 0.25s ease;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
-/* Typography Headings */
 h1, h2, h3, .font-serif {
   font-family: 'Cormorant Garamond', Georgia, serif;
 }
 
-/* Luxury Accents and Borders */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .border-gold-subtle {
   border-color: var(--border-gold);
 }
@@ -101,81 +105,115 @@ h1, h2, h3, .font-serif {
   border-color: var(--border-gold-hover);
 }
 
-/* Form controls & Options */
 select option {
   background-color: var(--card-solid);
+  color: var(--color-ivory);
+}
+
+input, select, textarea {
   color: var(--color-ivory);
 }
 
 /* Modal Overlay */
 .modal-overlay {
   background-color: var(--modal-backdrop);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
 }
 
-/* Luxury Glass & Surface */
+/* Architectural Card Surfaces */
 .glass-panel {
   background: var(--card-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border-gold);
-  transition: background-color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 [data-theme="light"] .glass-panel {
   background: #FFFFFF;
-  border-color: rgba(158, 122, 61, 0.24);
-  box-shadow: 0 4px 20px -2px rgba(80, 60, 30, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+  border-color: rgba(18, 20, 24, 0.11);
+  box-shadow: 0 1px 3px rgba(18, 20, 24, 0.05), 0 8px 24px -6px rgba(18, 20, 24, 0.06);
 }
 
 .glass-panel-hover {
-  transition: all 0.25s ease-in-out;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .glass-panel-hover:hover {
   border-color: var(--border-gold-hover);
-  transform: translateY(-2px);
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 0 15px -3px rgba(197, 164, 109, 0.15);
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.32);
 }
 
 [data-theme="light"] .glass-panel-hover:hover {
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.08), 0 0 15px -3px rgba(158, 122, 61, 0.2);
+  border-color: rgba(138, 98, 34, 0.45);
+  box-shadow: 0 12px 26px -6px rgba(18, 20, 24, 0.09);
 }
 
-/* Buttons */
+/* Accessible High-Contrast Buttons */
 .btn-gold {
-  background: linear-gradient(135deg, #DFC396 0%, #C5A46D 50%, #997D4E 100%);
-  color: #171717;
+  background: linear-gradient(135deg, #DFC396 0%, #C6A46C 52%, #A68349 100%);
+  color: #121418;
   font-weight: 600;
-  letter-spacing: 0.03em;
-  transition: all 0.2s ease-in-out;
-  border: none;
+  letter-spacing: 0.01em;
+  border: 1px solid rgba(138, 98, 34, 0.45);
+  transition: filter 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
-[data-theme="light"] .btn-gold {
-  background: linear-gradient(135deg, #DFC396 0%, #C5A46D 50%, #997D4E 100%);
-  color: #171717;
-}
-
-.btn-gold:hover {
-  filter: brightness(1.08);
-  box-shadow: 0 0 20px rgba(197, 164, 109, 0.35);
+.btn-gold:hover:not(:disabled) {
+  filter: brightness(1.05);
+  box-shadow: 0 4px 14px rgba(166, 131, 73, 0.28);
   transform: translateY(-1px);
 }
 
-.btn-gold-outline {
-  background: transparent;
-  color: var(--color-champagne);
-  border: 1px solid var(--border-gold);
-  font-weight: 500;
-  transition: all 0.2s ease;
+.btn-gold:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-.btn-gold-outline:hover {
+.btn-gold-outline {
+  background: var(--btn-outline-bg);
+  color: var(--btn-outline-text);
+  border: 1px solid var(--border-gold-hover);
+  font-weight: 600;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.btn-gold-outline:hover:not(:disabled) {
   border-color: var(--color-champagne);
-  background: rgba(197, 164, 109, 0.1);
-  color: var(--color-ivory);
+  background: rgba(198, 164, 108, 0.14);
+}
+
+.btn-danger {
+  background-color: #A82236;
+  color: #FFFFFF;
+  border: 1px solid #8A1A2B;
+  font-weight: 600;
+  transition: background-color 0.18s ease;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: #8E1B2C;
+}
+
+.btn-danger:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-pill-active {
+  background-color: var(--pill-active-bg);
+  color: var(--pill-active-text);
+  font-weight: 600;
+}
+
+/* Focus Accessibility */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--color-champagne);
+  outline-offset: 2px;
 }
 
 /* Custom Scrollbars */
@@ -195,4 +233,12 @@ select option {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--color-champagne);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }

@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using VaultBank.Api.Common;
 using VaultBank.Api.Models.DTOs;
-using VaultBank.Api.Services;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Controllers;
 
@@ -9,9 +9,9 @@ namespace VaultBank.Api.Controllers;
 [Route("api/[controller]")]
 public class SimulationController : ControllerBase
 {
-    private readonly SimulationService _simulationService;
+    private readonly ISimulationService _simulationService;
 
-    public SimulationController(SimulationService simulationService)
+    public SimulationController(ISimulationService simulationService)
     {
         _simulationService = simulationService;
     }

@@ -1,38 +1,66 @@
 using System.Text;
+using System.Text.Json;
+using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using VaultBank.Api.BackgroundJobs;
 using VaultBank.Api.Common;
+using VaultBank.Api.Configuration;
+using VaultBank.Api.Controllers;
 using VaultBank.Api.Data;
 using VaultBank.Api.Services;
+using VaultBank.Api.Services.Interfaces;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// 1. Controller & JSON Configuration
+// 1. Strongly-Typed Configuration (Options Pattern)
+builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
+builder.Services.Configure<GeminiOptions>(options =>
+{
+    builder.Configuration.GetSection(GeminiOptions.SectionName).Bind(options);
+    if (string.IsNullOrWhiteSpace(options.ApiKey))
+        options.ApiKey = builder.Configuration["GEMINI_API_KEY"] ?? string.Empty;
+    if (string.IsNullOrWhiteSpace(options.Model))
+        options.Model = builder.Configuration["GEMINI_MODEL"] ?? "gemini-2.0-flash-lite";
+});
+builder.Services.Configure<CorsOptions>(builder.Configuration.GetSection(CorsOptions.SectionName));
+
+// 2. Controller, ProblemDetails & JSON Configuration
+builder.Services.AddProblemDetails();
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
     {
-        options.JsonSerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
     });
 
-// 2. CORS Configuration
+// 3. Explicit CORS Allowlist
+var corsOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>();
+if (corsOrigins == null || corsOrigins.Length == 0)
+{
+    corsOrigins =
+    [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000"
+    ];
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.WithOrigins(
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-            "http://localhost:3000")
+        policy.WithOrigins(corsOrigins)
               .AllowAnyHeader()
               .AllowAnyMethod()
               .AllowCredentials();
     });
 });
 
-// 3. Database Context (Dual-Provider: SQL Server & SQLite)
+// 4. Database Context (Dual-Provider: SQL Server & SQLite)
 string dbProvider = builder.Configuration["DatabaseProvider"] ?? "Sqlite";
 string connectionString = builder.Configuration.GetConnectionString("VaultBankDb") ?? "Data Source=vaultbank.db";
 
@@ -48,9 +76,10 @@ builder.Services.AddDbContext<VaultBankDbContext>(options =>
     }
 });
 
-// 4. JWT Authentication & Authorization
-var jwtSecret = builder.Configuration["JWT:Key"] ?? "VaultBank_UltraSecure_SuperSecretMasterKey_2026!_ChampagneGoldObsidian";
-var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
+// 5. JWT Authentication & RBAC Authorization
+var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>() ?? new JwtOptions();
+var jwtSecret = AuthController.ResolveJwtKey(jwtOptions.Key, builder.Environment.IsDevelopment());
+var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>
@@ -61,9 +90,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = true,
             ValidateLifetime = true,
             ValidateIssuerSigningKey = true,
-            ValidIssuer = builder.Configuration["JWT:Issuer"] ?? "VaultBank",
-            ValidAudience = builder.Configuration["JWT:Audience"] ?? "VaultBankClients",
-            IssuerSigningKey = key
+            ValidIssuer = jwtOptions.Issuer,
+            ValidAudience = jwtOptions.Audience,
+            IssuerSigningKey = signingKey,
+            ClockSkew = TimeSpan.FromMinutes(1)
         };
     });
 
@@ -73,25 +103,60 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("CustomerOnly", policy => policy.RequireRole("Customer"));
 });
 
-// 5. Dependency Injection for Business Services
+// 6. Rate Limiting for Auth and AI endpoints
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    options.AddFixedWindowLimiter("auth", opt =>
+    {
+        opt.Window = TimeSpan.FromMinutes(1);
+        opt.PermitLimit = 20;
+        opt.QueueLimit = 0;
+    });
+
+    options.AddFixedWindowLimiter("ai-chat", opt =>
+    {
+        opt.Window = TimeSpan.FromMinutes(1);
+        opt.PermitLimit = 25;
+        opt.QueueLimit = 2;
+        opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
+    });
+});
+
+// 7. Dependency Injection (Clean Architecture Interface Abstractions)
+builder.Services.AddScoped<IBankingService, BankingService>();
+builder.Services.AddScoped<IFixedDepositService, FixedDepositService>();
+builder.Services.AddScoped<IGoalService, GoalService>();
+builder.Services.AddScoped<ISimulationService, SimulationService>();
+builder.Services.AddScoped<IFinancialIntelligenceService, FinancialIntelligenceService>();
+builder.Services.AddScoped<IExternalFinancialDataService, ExternalFinancialDataService>();
+builder.Services.AddSingleton<IPolicyRagService, PolicyRagService>();
+builder.Services.AddScoped<IVaultAiService, VaultAiService>();
+builder.Services.AddScoped<IdempotencyService>();
+
+// Backward-compatible concrete registrations if any consumer resolves directly
 builder.Services.AddScoped<BankingService>();
 builder.Services.AddScoped<FixedDepositService>();
 builder.Services.AddScoped<GoalService>();
 builder.Services.AddScoped<SimulationService>();
 builder.Services.AddScoped<FinancialIntelligenceService>();
-builder.Services.AddScoped<VaultAiService>();
 builder.Services.AddScoped<ExternalFinancialDataService>();
+builder.Services.AddScoped<VaultAiService>();
 
-// 6. Background Automation Worker
+// 8. Background Automation & Health Checks
 builder.Services.AddHostedService<InterestAccrualBackgroundService>();
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database", tags: ["ready"]);
 
-// 7. HTTP Client Factory for Gemini
+// 9. Resilient HTTP Client Factory for Gemini
 builder.Services.AddHttpClient("GeminiClient", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    int timeoutSec = builder.Configuration.GetValue("Gemini:TimeoutSeconds", 15);
+    client.Timeout = TimeSpan.FromSeconds(timeoutSec > 0 ? timeoutSec : 15);
 });
 
-// 8. Swagger Documentation with JWT Bearer Support
+// 10. Swagger Documentation with JWT Bearer Support
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
@@ -130,7 +195,7 @@ builder.Services.AddSwaggerGen(c =>
 
 var app = builder.Build();
 
-// 9. Automatic Database Migration & Seeding
+// 11. Automatic Database Initialization & Seeding
 using (var scope = app.Services.CreateScope())
 {
     var context = scope.ServiceProvider.GetRequiredService<VaultBankDbContext>();
@@ -138,7 +203,9 @@ using (var scope = app.Services.CreateScope())
     await DbInitializer.SeedAsync(context);
 }
 
-// 10. HTTP Pipeline
+// 12. Ordered HTTP Pipeline
+app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseMiddleware<GlobalExceptionMiddleware>();
 
 if (app.Environment.IsDevelopment())
@@ -148,9 +215,28 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("AllowFrontend");
-
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Kubernetes Readiness & Liveness Health Checks
+app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready"),
+    ResponseWriter = async (context, report) =>
+    {
+        context.Response.ContentType = "application/json";
+        var payload = new
+        {
+            status = report.Status.ToString(),
+            checks = report.Entries.Select(e => new { name = e.Key, status = e.Value.Status.ToString(), durationMs = e.Value.Duration.TotalMilliseconds }),
+            timestamp = DateTime.UtcNow
+        };
+        await context.Response.WriteAsync(JsonSerializer.Serialize(payload));
+    }
+});
+app.MapHealthChecks("/health");
 
 app.MapControllers();
 

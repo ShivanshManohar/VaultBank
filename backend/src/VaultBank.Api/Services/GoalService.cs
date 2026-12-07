@@ -2,10 +2,11 @@ using Microsoft.EntityFrameworkCore;
 using VaultBank.Api.Data;
 using VaultBank.Api.Models.DTOs;
 using VaultBank.Api.Models.Entities;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Services;
 
-public class GoalService
+public class GoalService : IGoalService
 {
     private readonly VaultBankDbContext _context;
 
@@ -14,23 +15,29 @@ public class GoalService
         _context = context;
     }
 
-    public async Task<List<GoalResponse>> GetGoalsAsync(Guid customerId)
+    public async Task<List<GoalResponse>> GetGoalsAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var goals = await _context.SavingsGoals
+            .AsNoTracking()
             .Include(g => g.Account)
             .Where(g => g.CustomerId == customerId)
             .OrderBy(g => g.TargetDate)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return goals.Select(MapGoalToDto).ToList();
     }
 
-    public async Task<GoalResponse> CreateGoalAsync(Guid customerId, CreateGoalRequest request)
+    public async Task<GoalResponse> CreateGoalAsync(
+        Guid customerId,
+        CreateGoalRequest request,
+        CancellationToken cancellationToken = default)
     {
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var account = await _context.SavingsAccounts
-            .FirstOrDefaultAsync(a => a.Id == request.AccountId && a.CustomerId == customerId);
+            .FirstOrDefaultAsync(a => a.Id == request.AccountId && a.CustomerId == customerId, cancellationToken);
 
         if (account == null)
         {
@@ -45,9 +52,9 @@ public class GoalService
                     $"Insufficient available balance for initial goal earmark. Available: ₹{account.AvailableBalance:N2}, Requested: ₹{request.InitialAllocation:N2}.");
             }
 
-            // Reserve available balance (Actual Balance remains untouched)
             account.AvailableBalance -= request.InitialAllocation;
             account.UpdatedAt = DateTime.UtcNow;
+            account.ConcurrencyStamp = Guid.NewGuid();
         }
 
         var goal = new SavingsGoal
@@ -77,32 +84,36 @@ public class GoalService
             _context.GoalAllocations.Add(allocation);
         }
 
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         goal.Account = account;
         return MapGoalToDto(goal);
     }
 
-    public async Task<GoalResponse> AllocateFundsAsync(Guid goalId, Guid customerId, AllocateGoalRequest request)
+    public async Task<GoalResponse> AllocateFundsAsync(
+        Guid goalId,
+        Guid customerId,
+        AllocateGoalRequest request,
+        CancellationToken cancellationToken = default)
     {
         if (request.Amount <= 0)
         {
             throw new InvalidOperationException("Allocation amount must be greater than zero.");
         }
 
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var goal = await _context.SavingsGoals
             .Include(g => g.Account)
-            .FirstOrDefaultAsync(g => g.Id == goalId && g.CustomerId == customerId);
+            .FirstOrDefaultAsync(g => g.Id == goalId && g.CustomerId == customerId, cancellationToken);
 
         if (goal == null)
         {
             throw new InvalidOperationException("Savings goal not found.");
         }
 
-        var account = goal.Account ?? await _context.SavingsAccounts.FirstAsync(a => a.Id == goal.AccountId);
+        var account = goal.Account ?? await _context.SavingsAccounts.FirstAsync(a => a.Id == goal.AccountId, cancellationToken);
 
         if (account.AvailableBalance < request.Amount)
         {
@@ -110,10 +121,9 @@ public class GoalService
                 $"Insufficient available funds to earmark for goal. Available: ₹{account.AvailableBalance:N2}, Requested: ₹{request.Amount:N2}.");
         }
 
-        // Virtual Earmark Invariant:
-        // Decreases available balance, leaves actual balance intact, logs goal allocation (no fake bank transaction).
         account.AvailableBalance -= request.Amount;
         account.UpdatedAt = DateTime.UtcNow;
+        account.ConcurrencyStamp = Guid.NewGuid();
 
         goal.AllocatedAmount += request.Amount;
         if (goal.AllocatedAmount >= goal.TargetAmount)
@@ -130,24 +140,28 @@ public class GoalService
         };
         _context.GoalAllocations.Add(allocation);
 
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return MapGoalToDto(goal);
     }
 
-    public async Task<GoalResponse> ReleaseFundsAsync(Guid goalId, Guid customerId, decimal amount)
+    public async Task<GoalResponse> ReleaseFundsAsync(
+        Guid goalId,
+        Guid customerId,
+        decimal amount,
+        CancellationToken cancellationToken = default)
     {
         if (amount <= 0)
         {
             throw new InvalidOperationException("Release amount must be greater than zero.");
         }
 
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var goal = await _context.SavingsGoals
             .Include(g => g.Account)
-            .FirstOrDefaultAsync(g => g.Id == goalId && g.CustomerId == customerId);
+            .FirstOrDefaultAsync(g => g.Id == goalId && g.CustomerId == customerId, cancellationToken);
 
         if (goal == null)
         {
@@ -159,11 +173,11 @@ public class GoalService
             throw new InvalidOperationException($"Cannot release ₹{amount:N2} as only ₹{goal.AllocatedAmount:N2} is currently allocated.");
         }
 
-        var account = goal.Account ?? await _context.SavingsAccounts.FirstAsync(a => a.Id == goal.AccountId);
+        var account = goal.Account ?? await _context.SavingsAccounts.FirstAsync(a => a.Id == goal.AccountId, cancellationToken);
 
-        // Restore Available Balance on the account
         account.AvailableBalance += amount;
         account.UpdatedAt = DateTime.UtcNow;
+        account.ConcurrencyStamp = Guid.NewGuid();
 
         goal.AllocatedAmount -= amount;
         if (goal.Status == "Achieved" && goal.AllocatedAmount < goal.TargetAmount)
@@ -180,8 +194,8 @@ public class GoalService
         };
         _context.GoalAllocations.Add(allocation);
 
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return MapGoalToDto(goal);
     }

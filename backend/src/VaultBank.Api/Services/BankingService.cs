@@ -2,10 +2,11 @@ using Microsoft.EntityFrameworkCore;
 using VaultBank.Api.Data;
 using VaultBank.Api.Models.DTOs;
 using VaultBank.Api.Models.Entities;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Services;
 
-public class BankingService
+public class BankingService : IBankingService
 {
     private readonly VaultBankDbContext _context;
 
@@ -14,35 +15,48 @@ public class BankingService
         _context = context;
     }
 
-    public async Task<List<SavingsAccountResponse>> GetCustomerAccountsAsync(Guid customerId)
+    public async Task<List<SavingsAccountResponse>> GetCustomerAccountsAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var accounts = await _context.SavingsAccounts
+            .AsNoTracking()
             .Where(a => a.CustomerId == customerId && a.Status == "Active")
-            .OrderByDescending(a => a.Balance)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
-        return accounts.Select(MapAccountToDto).ToList();
+        return accounts
+            .OrderByDescending(a => a.Balance)
+            .Select(MapAccountToDto)
+            .ToList();
     }
 
-    public async Task<SavingsAccountResponse?> GetAccountByIdAsync(Guid accountId, Guid customerId)
+    public async Task<SavingsAccountResponse?> GetAccountByIdAsync(
+        Guid accountId,
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var account = await _context.SavingsAccounts
-            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId);
+            .AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId, cancellationToken);
 
         return account == null ? null : MapAccountToDto(account);
     }
 
-    public async Task<TransactionResponse> DepositAsync(Guid accountId, Guid customerId, DepositRequest request)
+    public async Task<TransactionResponse> DepositAsync(
+        Guid accountId,
+        Guid customerId,
+        DepositRequest request,
+        CancellationToken cancellationToken = default)
     {
         if (request.Amount <= 0)
         {
             throw new InvalidOperationException("Deposit amount must be strictly greater than zero.");
         }
 
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var account = await _context.SavingsAccounts
-            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId);
+            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId, cancellationToken);
 
         if (account == null)
         {
@@ -52,6 +66,7 @@ public class BankingService
         account.Balance += request.Amount;
         account.AvailableBalance += request.Amount;
         account.UpdatedAt = DateTime.UtcNow;
+        account.ConcurrencyStamp = Guid.NewGuid();
 
         var txn = new Transaction
         {
@@ -67,23 +82,27 @@ public class BankingService
         };
 
         _context.Transactions.Add(txn);
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return MapTransactionToDto(txn);
     }
 
-    public async Task<TransactionResponse> WithdrawAsync(Guid accountId, Guid customerId, WithdrawalRequest request)
+    public async Task<TransactionResponse> WithdrawAsync(
+        Guid accountId,
+        Guid customerId,
+        WithdrawalRequest request,
+        CancellationToken cancellationToken = default)
     {
         if (request.Amount <= 0)
         {
             throw new InvalidOperationException("Withdrawal amount must be strictly greater than zero.");
         }
 
-        using var dbTransaction = await _context.Database.BeginTransactionAsync();
+        using var dbTransaction = await _context.Database.BeginTransactionAsync(cancellationToken);
 
         var account = await _context.SavingsAccounts
-            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId);
+            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId, cancellationToken);
 
         if (account == null)
         {
@@ -99,6 +118,7 @@ public class BankingService
         account.Balance -= request.Amount;
         account.AvailableBalance -= request.Amount;
         account.UpdatedAt = DateTime.UtcNow;
+        account.ConcurrencyStamp = Guid.NewGuid();
 
         var txn = new Transaction
         {
@@ -114,16 +134,22 @@ public class BankingService
         };
 
         _context.Transactions.Add(txn);
-        await _context.SaveChangesAsync();
-        await dbTransaction.CommitAsync();
+        await _context.SaveChangesAsync(cancellationToken);
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return MapTransactionToDto(txn);
     }
 
-    public async Task<List<TransactionResponse>> GetAccountTransactionsAsync(Guid accountId, Guid customerId, int limit = 50, string? category = null)
+    public async Task<List<TransactionResponse>> GetAccountTransactionsAsync(
+        Guid accountId,
+        Guid customerId,
+        int limit = 50,
+        string? category = null,
+        CancellationToken cancellationToken = default)
     {
         var account = await _context.SavingsAccounts
-            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId);
+            .AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == accountId && a.CustomerId == customerId, cancellationToken);
 
         if (account == null)
         {
@@ -131,6 +157,7 @@ public class BankingService
         }
 
         var query = _context.Transactions
+            .AsNoTracking()
             .Where(t => t.AccountId == accountId);
 
         if (!string.IsNullOrWhiteSpace(category) && category != "All")
@@ -140,8 +167,8 @@ public class BankingService
 
         var transactions = await query
             .OrderByDescending(t => t.TransactionDate)
-            .Take(limit)
-            .ToListAsync();
+            .Take(Math.Clamp(limit, 1, 200))
+            .ToListAsync(cancellationToken);
 
         return transactions.Select(MapTransactionToDto).ToList();
     }

@@ -1,10 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using VaultBank.Api.Data;
 using VaultBank.Api.Models.DTOs;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Services;
 
-public class FinancialIntelligenceService
+public class FinancialIntelligenceService : IFinancialIntelligenceService
 {
     private readonly VaultBankDbContext _context;
 
@@ -13,20 +14,24 @@ public class FinancialIntelligenceService
         _context = context;
     }
 
-    public async Task<FinancialOverviewResponse> GetOverviewAsync(Guid customerId)
+    public async Task<FinancialOverviewResponse> GetOverviewAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var accounts = await _context.SavingsAccounts
+            .AsNoTracking()
             .Where(a => a.CustomerId == customerId && a.Status == "Active")
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         var activeFDs = await _context.FixedDeposits
+            .AsNoTracking()
             .Where(f => f.CustomerId == customerId && f.Status == "Active")
             .OrderBy(f => f.MaturityDate)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
-        var goals = await _context.SavingsGoals
-            .Where(g => g.CustomerId == customerId)
-            .ToListAsync();
+        var goalsCount = await _context.SavingsGoals
+            .AsNoTracking()
+            .CountAsync(g => g.CustomerId == customerId, cancellationToken);
 
         decimal totalSavings = accounts.Sum(a => a.Balance);
         decimal totalAvailable = accounts.Sum(a => a.AvailableBalance);
@@ -48,25 +53,29 @@ public class FinancialIntelligenceService
             TotalAccruedInterest = totalAccruedInterest,
             ActiveAccountsCount = accounts.Count,
             ActiveFDsCount = activeFDs.Count,
-            ActiveGoalsCount = goals.Count,
+            ActiveGoalsCount = goalsCount,
             NextMaturityDate = nextFD?.MaturityDate,
             NextMaturityPayout = nextFD?.ExpectedMaturityAmount
         };
     }
 
-    public async Task<MonthlyPulseResponse> GetMonthlyPulseAsync(Guid customerId)
+    public async Task<MonthlyPulseResponse> GetMonthlyPulseAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
         var startOfMonth = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
 
         var accountIds = await _context.SavingsAccounts
+            .AsNoTracking()
             .Where(a => a.CustomerId == customerId)
             .Select(a => a.Id)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         var monthTxns = await _context.Transactions
+            .AsNoTracking()
             .Where(t => accountIds.Contains(t.AccountId) && t.TransactionDate >= startOfMonth)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         decimal totalDeposits = monthTxns.Where(t => t.Type == "Deposit" || t.Type == "InterestCredit").Sum(t => t.Amount);
         decimal totalWithdrawals = monthTxns.Where(t => t.Type == "Withdrawal").Sum(t => t.Amount);
@@ -76,10 +85,10 @@ public class FinancialIntelligenceService
 
         string narrative = savingsRate switch
         {
-            >= 40m => $"Exceptional liquidity discipline this month with a net savings rate of {savingsRate:N1}%. Wealth is compounding on schedule.",
-            >= 20m => $"Healthy savings rate of {savingsRate:N1}%. Total monthly inflow of ₹{totalDeposits:N2} comfortably outpaces operational expenses.",
-            >= 0m => $"Balanced cashflow. Net capital retention stands at ₹{netSavings:N2}. Consider locking idle liquid balances into higher-yielding term deposits.",
-            _ => "Expenditures exceeded monthly inflows. Review discretionary spending or allocate upcoming matured deposits to rebuild reserve cushions."
+            >= 40m => $"Strong liquidity retention this month with a net savings rate of {savingsRate:N1}%. Capital reserves continue compounding on schedule.",
+            >= 20m => $"Steady savings rate of {savingsRate:N1}%. Monthly inflow of ₹{totalDeposits:N2} comfortably exceeds recurring outflows.",
+            >= 0m => $"Balanced cashflow with net capital retention at ₹{netSavings:N2}. Idle balances can be deployed into term deposits.",
+            _ => "Monthly outflows exceeded inflows. Review category spending or await upcoming deposit maturities to restore liquidity buffers."
         };
 
         return new MonthlyPulseResponse
@@ -92,21 +101,25 @@ public class FinancialIntelligenceService
         };
     }
 
-    public async Task<List<CategorySpendingResponse>> GetSpendingBreakdownAsync(Guid customerId)
+    public async Task<List<CategorySpendingResponse>> GetSpendingBreakdownAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var accountIds = await _context.SavingsAccounts
+            .AsNoTracking()
             .Where(a => a.CustomerId == customerId)
             .Select(a => a.Id)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         var withdrawals = await _context.Transactions
+            .AsNoTracking()
             .Where(t => accountIds.Contains(t.AccountId) && t.Type == "Withdrawal")
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         decimal totalSpent = withdrawals.Sum(t => t.Amount);
         if (totalSpent == 0) return new List<CategorySpendingResponse>();
 
-        var grouped = withdrawals
+        return withdrawals
             .GroupBy(t => string.IsNullOrWhiteSpace(t.Category) ? "Other" : t.Category)
             .Select(g => new CategorySpendingResponse
             {
@@ -117,17 +130,18 @@ public class FinancialIntelligenceService
             })
             .OrderByDescending(c => c.Amount)
             .ToList();
-
-        return grouped;
     }
 
-    public async Task<List<FinancialAlertResponse>> GetAlertsAsync(Guid customerId)
+    public async Task<List<FinancialAlertResponse>> GetAlertsAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var alerts = await _context.FinancialAlerts
+            .AsNoTracking()
             .Where(a => a.CustomerId == customerId)
             .OrderByDescending(a => a.CreatedAt)
             .Take(10)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return alerts.Select(a => new FinancialAlertResponse
         {
@@ -141,14 +155,17 @@ public class FinancialIntelligenceService
         }).ToList();
     }
 
-    public async Task<List<WealthJournalSnapshotResponse>> GetJournalAsync(Guid customerId)
+    public async Task<List<WealthJournalSnapshotResponse>> GetJournalAsync(
+        Guid customerId,
+        CancellationToken cancellationToken = default)
     {
         var snapshots = await _context.WealthSnapshots
+            .AsNoTracking()
             .Where(s => s.CustomerId == customerId)
             .OrderByDescending(s => s.SnapshotYear)
             .ThenByDescending(s => s.SnapshotMonth)
             .Take(12)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
         return snapshots.Select(s => new WealthJournalSnapshotResponse
         {

@@ -14,8 +14,9 @@ export default {
         champagne: {
           light: '#DFC396',
           DEFAULT: 'rgb(var(--color-champagne-rgb) / <alpha-value>)',
-          dark: '#997D4E',
+          dark: '#8A6224',
         },
+        'gold-subtle': 'rgb(var(--color-champagne-rgb) / <alpha-value>)',
         stone: {
           muted: 'rgb(var(--color-stone-rgb) / <alpha-value>)',
         },
@@ -29,4 +30,4 @@ export default {
     },
   },
   plugins: [],
-}
+};

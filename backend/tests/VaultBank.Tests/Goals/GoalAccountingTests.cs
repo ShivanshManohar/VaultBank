@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using VaultBank.Api.Data;
 using VaultBank.Api.Models.DTOs;
 using VaultBank.Api.Models.Entities;
@@ -13,6 +14,7 @@ public class GoalAccountingTests
     {
         var options = new DbContextOptionsBuilder<VaultBankDbContext>()
             .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
             .Options;
 
         return new VaultBankDbContext(options);
@@ -51,8 +53,8 @@ public class GoalAccountingTests
         // Assert 1: Invariant check
         var refreshedAccount = await context.SavingsAccounts.FindAsync(account.Id);
         Assert.NotNull(refreshedAccount);
-        Assert.Equal(50000.00m, refreshedAccount.Balance); // Actual balance MUST remain 50,000!
-        Assert.Equal(30000.00m, refreshedAccount.AvailableBalance); // Available balance MUST be 30,000!
+        Assert.Equal(50000.00m, refreshedAccount.Balance);
+        Assert.Equal(30000.00m, refreshedAccount.AvailableBalance);
         Assert.Equal(20000.00m, goal.AllocatedAmount);
 
         // Verify NO fake transactions were generated in ledger
@@ -62,7 +64,7 @@ public class GoalAccountingTests
         // Act 2: Over-allocation beyond available balance MUST throw
         var overAllocateRequest = new AllocateGoalRequest
         {
-            Amount = 35000.00m // Exceeds available 30,000!
+            Amount = 35000.00m
         };
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             goalService.AllocateFundsAsync(goal.Id, customerId, overAllocateRequest));
@@ -73,7 +75,37 @@ public class GoalAccountingTests
         // Assert 3: Restored available balance
         var finalAccount = await context.SavingsAccounts.FindAsync(account.Id);
         Assert.NotNull(finalAccount);
-        Assert.Equal(50000.00m, finalAccount.Balance); // Still untouched
-        Assert.Equal(35000.00m, finalAccount.AvailableBalance); // Restored from 30k to 35k
+        Assert.Equal(50000.00m, finalAccount.Balance);
+        Assert.Equal(35000.00m, finalAccount.AvailableBalance);
+    }
+
+    [Fact]
+    public async Task ReleaseFunds_ExceedingAllocatedAmount_ThrowsValidationException()
+    {
+        using var context = CreateInMemoryContext();
+        var customerId = Guid.NewGuid();
+        var account = new SavingsAccount
+        {
+            CustomerId = customerId,
+            AccountNumber = "VB-TEST-002",
+            Balance = 40000m,
+            AvailableBalance = 40000m,
+            Status = "Active"
+        };
+        context.SavingsAccounts.Add(account);
+        await context.SaveChangesAsync();
+
+        var goalService = new GoalService(context);
+        var goal = await goalService.CreateGoalAsync(customerId, new CreateGoalRequest
+        {
+            AccountId = account.Id,
+            Title = "Travel Fund",
+            TargetAmount = 50000m,
+            InitialAllocation = 10000m,
+            TargetDate = DateTime.UtcNow.AddMonths(6)
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            goalService.ReleaseFundsAsync(goal.Id, customerId, 15000m));
     }
 }

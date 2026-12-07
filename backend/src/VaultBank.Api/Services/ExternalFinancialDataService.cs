@@ -1,11 +1,11 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using VaultBank.Api.Data;
-using VaultBank.Api.Models.Entities;
+using VaultBank.Api.Services.Interfaces;
 
 namespace VaultBank.Api.Services;
 
-public class ExternalFinancialDataService
+public class ExternalFinancialDataService : IExternalFinancialDataService
 {
     private readonly VaultBankDbContext _context;
 
@@ -14,10 +14,11 @@ public class ExternalFinancialDataService
         _context = context;
     }
 
-    public async Task<MacroIndicatorsDto> GetMacroIndicatorsAsync()
+    public async Task<MacroIndicatorsDto> GetMacroIndicatorsAsync(CancellationToken cancellationToken = default)
     {
         var cached = await _context.ExternalDataCache
-            .FirstOrDefaultAsync(c => c.Source == "RBI" && c.Key == "MacroEconomicIndicators");
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Source == "RBI" && c.Key == "MacroEconomicIndicators", cancellationToken);
 
         if (cached != null && !string.IsNullOrWhiteSpace(cached.DataPayloadJson))
         {
@@ -34,12 +35,11 @@ public class ExternalFinancialDataService
             }
             catch
             {
-                // Fall through to default if corrupt
+                // Fall through to authoritative baseline
             }
         }
 
-        // Default authoritative baseline from Reserve Bank of India publications
-        var baseline = new MacroIndicatorsDto
+        return new MacroIndicatorsDto
         {
             RepoRate = 6.50m,
             ReverseRepoRate = 3.35m,
@@ -48,8 +48,6 @@ public class ExternalFinancialDataService
             LastUpdated = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
             IsCached = true
         };
-
-        return baseline;
     }
 }
 
