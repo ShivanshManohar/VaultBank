@@ -22,7 +22,7 @@ You can open the deployed application directly here without setting anything up 
 
 ## 2. How This Project Came Together (The Story & Features)
 
-When I started planning VaultBank, most student banking apps stopped at basic deposit/withdrawal forms. I kept asking four questions any real saver actually cares about: *How much money do I have? Where is it locked or reserved? How is it growing by exact calendar dates? And what should I pay attention to next?* Answering those four questions shaped every part of the build:
+When I started planning VaultBank, most banking apps stopped at basic deposit/withdrawal forms. I kept asking four questions any real saver actually cares about: *How much money do I have? Where is it locked or reserved? How is it growing by exact calendar dates? And what should I pay attention to next?* Answering those four questions shaped every part of the build:
 
 1. **Starting with an Honest Banking Core (`decimal` + Invariants)**  
    Floating-point math (`double`) silently drifts on multi-year interest compounding, so I wrote a dedicated `InterestCalculationEngine` strictly in C# `decimal` ($A = P(1 + r/n)^{nt}$). From there I realized a second trap: if a user double-clicks "Deposit" or retries a slow request, a naive API credits the balance twice. That led me to add `Idempotency-Key` request deduplication (`IdempotencyRecord`) and optimistic `[ConcurrencyCheck]` tokens (`ConcurrencyStamp`) on accounts and fixed deposits.
