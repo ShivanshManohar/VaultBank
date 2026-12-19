@@ -9,6 +9,7 @@ VaultBank is my full-stack capstone project exploring how digital banking and pe
 Instead of treating savings, fixed deposits, goals, and AI advice as disconnected screens, I wanted one cohesive system built with **ASP.NET Core 8**, **Entity Framework Core**, **React 18 + TypeScript**, **Google Gemini + Policy RAG**, **xUnit**, **Docker**, **Helm/Kubernetes**, and **AWS Terraform**.
 
 ---
+![Screenshot](01-dashboard.jpg)
 
 ## 1. Try the Live Demo
 
